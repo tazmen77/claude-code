@@ -176,7 +176,7 @@ def build_boq(project: Project, lang: str = "en") -> dict:
                                "text": tr["issues"]["scale_missing"].format(sheet=_sheet_name(p))})
         elif not p.scale_confirmed:
             issues.append({"code": "scale_unconfirmed", "severity": "warning", "page_id": p.id,
-                           "text": tr["issues"]["scale_unconfirmed"].format(how=p.scale_source,
+                           "text": tr["issues"]["scale_unconfirmed"].format(how=tr["scale_src"].get(p.scale_source, p.scale_source),
                                                                            sheet=_sheet_name(p))})
     any_wall_room = any(rq.category in ("wet", "kitchen", "dry") and rq.area_m2 is not None for rq in rooms_out)
     if any_wall_room and s.get("ceiling_height_m") in (None, "") and \

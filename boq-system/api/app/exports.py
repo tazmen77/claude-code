@@ -210,6 +210,25 @@ def _shape(text: str, rtl: bool) -> str:
     return get_display(arabic_reshaper.reshape(str(text)))
 
 
+def _wrap_rtl(text: str, font: str, size: float, width: float) -> str:
+    """Wrap logical-order Arabic text to width, then bidi-reorder each line (reportlab can't wrap RTL)."""
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+    import arabic_reshaper
+    from bidi.algorithm import get_display
+    from xml.sax.saxutils import escape
+    lines, cur = [], ""
+    for w in str(text).split():
+        cand = f"{cur} {w}".strip()
+        if cur and stringWidth(arabic_reshaper.reshape(cand), font, size) > width:
+            lines.append(cur)
+            cur = w
+        else:
+            cur = cand
+    if cur:
+        lines.append(cur)
+    return "<br/>".join(escape(get_display(arabic_reshaper.reshape(l))) for l in lines)
+
+
 def _fmt(v, dec=2) -> str:
     if v is None or v == "":
         return ""
@@ -230,6 +249,13 @@ def build_pdf(project, boq: dict) -> bytes:
     tr = T[lang]
     rtl = lang == "ar"
     S = lambda t: _shape(t, rtl)  # noqa: E731
+
+    def P(text, style, width=None):
+        """Paragraph that wraps correctly in both directions. width in points (cell width minus padding)."""
+        from xml.sax.saxutils import escape
+        if not rtl:
+            return Paragraph(escape(str(text or "")), style)
+        return Paragraph(_wrap_rtl(text or "", style.fontName, style.fontSize, (width or 400) - 14), style)
     blue = colors.HexColor("#" + BRAND_BLUE)
     gold = colors.HexColor("#" + BRAND_GOLD)
     ink = colors.HexColor("#" + INK)
@@ -271,29 +297,29 @@ def build_pdf(project, boq: dict) -> bytes:
 
     story = []
     logo = Image(str(LOGO), width=16 * mm, height=16 * mm) if LOGO.exists() else Spacer(16 * mm, 16 * mm)
-    title_block = [Paragraph(S(COMPANY[lang]), st_h), Paragraph(S(f'{tr["boq_title"]} — {tr["bill_finishes"]}'), st_h2),
-                   Paragraph(S(tr["standard"]), st_small)]
+    title_block = [P(COMPANY[lang], st_h, 600), P(f'{tr["boq_title"]} — {tr["bill_finishes"]}', st_h2, 600),
+                   P(tr["standard"], st_small, 600)]
     hdr = Table([[title_block, logo] if rtl else [logo, title_block]],
                 colWidths=[None, 20 * mm] if rtl else [20 * mm, None])
     hdr.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LEFTPADDING", (0, 0), (-1, -1), 0)]))
     story += [hdr, Spacer(1, 4 * mm)]
     meta = [(tr["project"], project.name), (tr["client"], project.client), (tr["location"], project.location),
             (tr["currency"], project.currency), (tr["date"], date.today().isoformat())]
-    meta_rows = [[Paragraph(S(v), st_body), Paragraph(S(k), st_small)] if rtl else
-                 [Paragraph(S(k), st_small), Paragraph(S(v), st_body)] for k, v in meta if v]
+    meta_rows = [[P(v, st_body, 90 * mm), P(k, st_small, 30 * mm)] if rtl else
+                 [P(k, st_small), P(v, st_body)] for k, v in meta if v]
     mt = Table(meta_rows, colWidths=[90 * mm, 30 * mm] if rtl else [30 * mm, 90 * mm],
                hAlign="RIGHT" if rtl else "LEFT")
     mt.setStyle(TableStyle([("BOTTOMPADDING", (0, 0), (-1, -1), 1), ("TOPPADDING", (0, 0), (-1, -1), 1)]))
     story += [mt, Spacer(1, 2 * mm)]
     status_style = ParagraphStyle("st", parent=st_body, fontName="Plex-SB",
                                   textColor=colors.HexColor("#1E7B4A" if boq["ready"] else "#B42318"))
-    story += [Paragraph(S(tr["final"] if boq["ready"] else tr["draft"]), status_style), Spacer(1, 4 * mm)]
+    story += [P(tr["final"] if boq["ready"] else tr["draft"], status_style, 250 * mm), Spacer(1, 4 * mm)]
 
     cur = boq["currency"]
     head = [tr["item"], tr["description"], tr["unit"], tr["qty"], tr["wastage"], tr["qty_total"],
             f'{tr["rate"]} ({cur})', f'{tr["amount"]} ({cur})']
     widths = [16 * mm, 108 * mm, 14 * mm, 22 * mm, 17 * mm, 24 * mm, 24 * mm, 30 * mm]
-    rows = [[Paragraph(S(h), st_head) for h in head]]
+    rows = [[P(h, st_head, w) for h, w in zip(head, widths)]]
     styles = [("BACKGROUND", (0, 0), (-1, 0), blue), ("VALIGN", (0, 0), (-1, -1), "TOP"),
               ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#C9CFDA")),
               ("FONTNAME", (0, 0), (-1, -1), "Plex"), ("FONTSIZE", (0, 0), (-1, -1), 8),
@@ -302,13 +328,14 @@ def build_pdf(project, boq: dict) -> bytes:
     for it in boq["items"]:
         if it["section"] != cur_sec:
             cur_sec = it["section"]
-            rows.append([it["section"], Paragraph(S(it["section_name"]), ParagraphStyle(
-                "sec", parent=st_cell, fontName="Plex-SB", textColor=blue))] + [""] * 6)
+            sec_p = P(it["section_name"], ParagraphStyle("sec", parent=st_cell, fontName="Plex-SB", textColor=blue), 200 * mm)
+            # after RTL mirroring the spanned cell's content must sit in the span's first column
+            rows.append([it["section"]] + ([""] * 6 + [sec_p] if rtl else [sec_p] + [""] * 6))
             i = len(rows) - 1
             styles += [("BACKGROUND", (0, i), (-1, i), colors.HexColor("#EEF2FA")), ("SPAN", (1, i), (-1, i))]
-        rows.append([it["code"], Paragraph(S(it["description"]), st_cell), S(it["unit_label"]), _fmt(it["qty"]),
+        rows.append([it["code"], P(it["description"], st_cell, widths[1]), S(it["unit_label"]), _fmt(it["qty"]),
                      _fmt(it["wastage"], 1), _fmt(it["qty_total"]), _fmt(it["rate"]), _fmt(it["amount"])])
-    rows.append(["", Paragraph(S(tr["bill_total"]), ParagraphStyle("t", parent=st_cell, fontName="Plex-SB")),
+    rows.append(["", P(tr["bill_total"], ParagraphStyle("t", parent=st_cell, fontName="Plex-SB"), widths[1]),
                  "", "", "", "", "", _fmt(boq["total"])])
     n = len(rows) - 1
     styles += [("FONTNAME", (0, n), (-1, n), "Plex-SB"), ("LINEABOVE", (0, n), (-1, n), 1.2, blue)]
@@ -321,26 +348,26 @@ def build_pdf(project, boq: dict) -> bytes:
     story += [t, Spacer(1, 6 * mm)]
 
     # Open items + assumptions
-    block = [Paragraph(S(tr["assumptions"]), st_h2), Spacer(1, 2 * mm)]
+    block = [P(tr["assumptions"], st_h2, 250 * mm), Spacer(1, 2 * mm)]
     for issue in boq["issues"]:
         col = "#B42318" if issue["severity"] == "error" else "#B54708"
-        block.append(Paragraph(S(("✖ " if issue["severity"] == "error" else "⚠ ") + issue["text"]),
-                               ParagraphStyle("i", parent=st_body, textColor=colors.HexColor(col))))
+        block.append(P(("✖ " if issue["severity"] == "error" else "⚠ ") + issue["text"],
+                       ParagraphStyle("i", parent=st_body, textColor=colors.HexColor(col)), 250 * mm))
     for a in boq["assumptions"]:
-        block.append(Paragraph(S("• " + a), st_body))
+        block.append(P("• " + a, st_body, 250 * mm))
     story.append(KeepTogether(block))
 
     # Room schedule annex
-    story += [Spacer(1, 6 * mm), Paragraph(S(tr["room_schedule"]), st_h2), Spacer(1, 2 * mm)]
+    story += [Spacer(1, 6 * mm), P(tr["room_schedule"], st_h2, 250 * mm), Spacer(1, 2 * mm)]
     rhead = [tr["room"], tr["level"], tr["category"], tr["area"], tr["perimeter"], tr["height"], tr["doors"],
              tr["wall_tile"], tr["wall_paint"], tr["skirting"], tr["ceiling"]]
-    rrows = [[Paragraph(S(h), st_head) for h in rhead]]
+    rwidths = [40 * mm, 46 * mm, 18 * mm] + [19.5 * mm] * 8
+    rrows = [[P(h, st_head, w) for h, w in zip(rhead, rwidths)]]
     for r in boq["rooms"]:
-        rrows.append([Paragraph(S(r["name"]), st_cell), Paragraph(S(r["level"]), st_cell),
+        rrows.append([P(r["name"], st_cell, rwidths[0]), P(r["level"], st_cell, rwidths[1]),
                       S(_cat(tr, r["category"])), _fmt(r["area_m2"]), _fmt(r["perimeter_m"]),
                       _fmt(r["height_m"]), str(r["doors"]), _fmt(r["wall_tile_m2"]), _fmt(r["wall_paint_m2"]),
                       _fmt(r["skirting_m"]), _fmt(r["ceiling_m2"])])
-    rwidths = [40 * mm, 46 * mm, 18 * mm] + [19.5 * mm] * 8
     rstyles = [("BACKGROUND", (0, 0), (-1, 0), blue), ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#C9CFDA")),
                ("FONTNAME", (0, 0), (-1, -1), "Plex"), ("FONTSIZE", (0, 0), (-1, -1), 7.5),
                ("ALIGN", (3, 1), (-1, -1), "RIGHT"), ("VALIGN", (0, 0), (-1, -1), "TOP")]
