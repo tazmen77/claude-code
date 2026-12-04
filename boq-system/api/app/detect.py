@@ -1,0 +1,194 @@
+"""Room detection pipeline for one page: labels -> regions -> scale inference -> Room rows."""
+from __future__ import annotations
+
+import statistics
+from pathlib import Path
+
+from sqlalchemy.orm import Session
+
+from . import regions, vision
+from .db import Page, Room
+from .ingest import SCALE_RE, PT_TO_MM, parse_dims
+from .rules import classify
+
+
+def page_image(data_dir: Path, page: Page) -> Path:
+    return data_dir / "pages" / page.id / "full.png"
+
+
+_MASKS: dict = {}
+
+
+def get_mask(data_dir: Path, page: Page) -> regions.MaskSet:
+    a = page.analysis or {}
+    img = page_image(data_dir, page)
+    boxes = a.get("words", []) + a.get("vision_boxes", [])
+    key = (str(img), img.stat().st_mtime, len(boxes))
+    if key not in _MASKS:
+        if len(_MASKS) > 6:
+            _MASKS.clear()
+        _MASKS[key] = regions.MaskSet(regions.wall_mask(img, boxes, a.get("px_per_unit", 1.0)),
+                                      a.get("px_per_unit", 1.0))
+    return _MASKS[key]
+
+
+def _min_area(mm: float | None) -> float | None:
+    return 0.6e6 / (mm * mm) if mm else None  # rooms smaller than 0.6 m2 are fill artefacts
+
+
+def infer_scale_from_labels(found: list[tuple[dict, regions.Region]]) -> tuple[float | None, int]:
+    """mm per page unit from rooms whose label carries a size and whose region was found."""
+    ratios = []
+    for lb, reg in found:
+        dims = lb.get("dims_mm")
+        if not dims or reg is None:
+            continue
+        x0, y0, x1, y1 = reg.bbox_units
+        sides = sorted([x1 - x0, y1 - y0])
+        d = sorted(dims)
+        if sides[0] <= 0:
+            continue
+        r1, r2 = d[0] / sides[0], d[1] / sides[1]
+        if abs(r1 - r2) / max(r1, r2) > 0.12:  # not rectangular enough / wrong region
+            continue
+        ratios.append((r1 + r2) / 2)
+    if not ratios:
+        return None, 0
+    med = statistics.median(ratios)
+    agree = [r for r in ratios if abs(r - med) / med < 0.08]
+    if len(ratios) >= 2 and len(agree) < 2:
+        return None, 0
+    return statistics.median(agree), len(agree)
+
+
+def _confidence(lb: dict, reg: regions.Region | None, mm: float | None) -> float:
+    if reg is None:
+        return 0.35
+    dims = lb.get("dims_mm")
+    if dims and mm:
+        exp = dims[0] * dims[1] / (mm * mm)
+        err = abs(reg.area_units - exp) / exp
+        return 0.95 if err < 0.10 else 0.75 if err < 0.25 else 0.45
+    return 0.65 if reg.dilation <= 11 else 0.5
+
+
+def vision_labels(data_dir: Path, page: Page, key: str) -> tuple[list[dict], dict]:
+    res = vision.read_labels(str(page_image(data_dir, page)), key)
+    ppu = (page.analysis or {}).get("px_per_unit", 1.0)
+    labels = []
+    boxes = []
+    for r in res["rooms"]:
+        x, y = r["x"] / ppu, r["y"] / ppu
+        labels.append({"name": r["name"].strip(), "dims_mm": parse_dims(r.get("size_text") or ""),
+                       "area_m2": None, "pos": [x, y], "bbox": [x - 4, y - 4, x + 4, y + 4]})
+        # approximate text box to erase from the wall mask (labels block flood fill)
+        w = max(len(r["name"]), len(r.get("size_text") or ""), 3) * 22 / ppu
+        h = (60 if r.get("size_text") else 32) / ppu
+        boxes.append([x - w / 2, y - h / 2, x + w / 2, y + h / 2])
+    return labels, {"scale_text": res.get("scale_text", ""), "level": res.get("level", ""), "boxes": boxes,
+                    "is_floor_plan": res.get("is_floor_plan", True)}
+
+
+def detect_rooms(db: Session, data_dir: Path, page: Page, settings: dict, vision_key: str | None = None,
+                 use_vision: bool = False) -> dict:
+    rules = settings["rules"]
+    a = dict(page.analysis or {})
+    labels = list(a.get("labels", []))
+    info: dict = {"labels": len(labels), "vision": False}
+
+    if (use_vision or not page.has_text) and vision_key:
+        vl, meta = vision_labels(data_dir, page, vision_key)
+        info["vision"] = True
+        a["vision_boxes"] = meta["boxes"]
+        if not page.has_text or use_vision:
+            labels = vl
+        if meta["level"] and not page.level:
+            page.level = meta["level"]
+        m = SCALE_RE.search(meta["scale_text"] or "")
+        if m and a.get("units") == "pt":
+            a["scale_text"] = int(m.group(1))
+        page.analysis = a
+        info["labels"] = len(labels)
+    elif not page.has_text and not vision_key:
+        info["needs_vision_key"] = True
+
+    mask = get_mask(data_dir, page)
+
+    # keep manual / reviewed rooms; replace previous automatic ones
+    keep = [r for r in page.rooms if r.source == "manual" or r.reviewed]
+    for r in list(page.rooms):
+        if r not in keep:
+            db.delete(r)
+    db.flush()
+
+    mm = page.mm_per_unit
+    pending = []
+    for lb in labels:
+        if any(r.polygon and regions.point_in_polygon(tuple(lb["pos"]), r.polygon) for r in keep):
+            continue
+        exp = None
+        if lb.get("dims_mm") and mm:
+            exp = lb["dims_mm"][0] * lb["dims_mm"][1] / (mm * mm)
+        reg = regions.detect_region(mask, tuple(lb["pos"]), exp, _min_area(mm))
+        pending.append([lb, reg])
+
+    # scale inference when not calibrated
+    inferred, n = infer_scale_from_labels([(lb, reg) for lb, reg in pending])
+    text_scale = a.get("scale_text")
+    text_mm = PT_TO_MM * text_scale if (text_scale and a.get("units") == "pt") else None
+    info["scale_from_labels"] = inferred
+    info["scale_from_text"] = text_mm
+    if page.scale_source in ("none", "text", "labels"):
+        new_mm, src, note = None, "none", ""
+        if inferred and text_mm and abs(inferred - text_mm) / text_mm < 0.06:
+            new_mm, src, note = text_mm, "text", f"1:{text_scale} (confirmed by {n} room labels)"
+        elif inferred:
+            new_mm, src, note = inferred, "labels", f"from {n} room label sizes"
+            if text_mm:
+                note += f"; sheet says 1:{text_scale} which disagrees"
+        elif text_mm:
+            new_mm, src, note = text_mm, "text", f"1:{text_scale} from sheet text"
+        if new_mm and (page.mm_per_unit is None or abs(new_mm - page.mm_per_unit) / page.mm_per_unit > 0.005):
+            page.mm_per_unit, page.scale_source, page.scale_note = new_mm, src, note
+            page.scale_confirmed = False
+        mm = page.mm_per_unit
+        # second pass now that expected areas are known
+        if mm:
+            for item in pending:
+                lb = item[0]
+                if lb.get("dims_mm"):
+                    exp = lb["dims_mm"][0] * lb["dims_mm"][1] / (mm * mm)
+                    item[1] = regions.detect_region(mask, tuple(lb["pos"]), exp, _min_area(mm))
+
+    created = 0
+    claimed: list[list[list[float]]] = [r.polygon for r in keep if r.polygon]
+    for lb, reg in pending:
+        cat, _ = classify(lb["name"], rules)
+        poly, area_u, per_u, src = [], 0.0, 0.0, "polygon"
+        if reg is not None and any(regions.point_in_polygon(tuple(lb["pos"]), p) for p in claimed):
+            # two labels in the same filled region (e.g. 'BATH' + 'WC' text): keep the first
+            reg = None
+        if reg is not None:
+            poly, area_u, per_u = reg.polygon, reg.area_units, reg.perimeter_units
+            claimed.append(poly)
+        elif lb.get("dims_mm") and mm:
+            w, h = lb["dims_mm"][0] / mm, lb["dims_mm"][1] / mm
+            poly = regions.rect_polygon(lb["pos"][0], lb["pos"][1], w, h)
+            area_u, per_u = regions.polygon_area(poly), regions.polygon_perimeter(poly)
+            src = "label"
+        elif lb.get("dims_mm"):
+            src = "label"
+        room = Room(page_id=page.id, name=lb["name"], category=cat, polygon=poly, label_pos=lb["pos"],
+                    label_dims_mm=lb.get("dims_mm"), poly_area_units=area_u, poly_perimeter_units=per_u,
+                    area_source=src, manual_area_m2=lb.get("area_m2") if (reg is None and not lb.get("dims_mm")) else None,
+                    source="vision" if info["vision"] else "auto", confidence=_confidence(lb, reg, mm))
+        db.add(room)
+        created += 1
+    db.flush()
+    info["created"] = created
+    info["kept"] = len(keep)
+    return info
+
+
+def fill_at(data_dir: Path, page: Page, x: float, y: float) -> regions.Region | None:
+    return regions.detect_region(get_mask(data_dir, page), (x, y), None, _min_area(page.mm_per_unit))
