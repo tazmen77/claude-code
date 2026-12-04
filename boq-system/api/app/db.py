@@ -101,6 +101,7 @@ class Room(Base):
     polygon: Mapped[list] = mapped_column(JSON, default=list)  # [[x,y],...] page units
     label_pos: Mapped[list | None] = mapped_column(JSON, nullable=True)
     label_dims_mm: Mapped[list | None] = mapped_column(JSON, nullable=True)  # [a, b] from "BATH 1800x2000"
+    label_dir: Mapped[list | None] = mapped_column(JSON, nullable=True)      # text direction of the label
     poly_area_units: Mapped[float] = mapped_column(Float, default=0.0)   # net area in page units^2
     poly_perimeter_units: Mapped[float] = mapped_column(Float, default=0.0)
     area_source: Mapped[str] = mapped_column(String(16), default="polygon")  # polygon|label|manual
@@ -125,3 +126,19 @@ class AppSetting(Base):
 
 def init_db() -> None:
     Base.metadata.create_all(engine)
+    _add_missing_columns()
+
+
+def _add_missing_columns() -> None:
+    """Tiny forward-only migration: add columns introduced after a table was created."""
+    from sqlalchemy import inspect, text
+    insp = inspect(engine)
+    with engine.begin() as conn:
+        for table in Base.metadata.sorted_tables:
+            if not insp.has_table(table.name):
+                continue
+            have = {c["name"] for c in insp.get_columns(table.name)}
+            for col in table.columns:
+                if col.name not in have:
+                    ddl = col.type.compile(dialect=engine.dialect)
+                    conn.execute(text(f'ALTER TABLE {table.name} ADD COLUMN "{col.name}" {ddl}'))

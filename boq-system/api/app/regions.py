@@ -52,6 +52,14 @@ def _wall_mask(img_path: str, mtime: float, words_key: tuple, px_per_unit: float
         big[0] = True
         keep = big[lab]
         ink[(text > 0) & ~keep] = 0
+    # drop glyph-sized thin blobs (outlined / scanned text, tags, ticks, hatch fragments). Solid small
+    # blobs (columns, wall stubs between windows) are kept.
+    lim = 5.0 * px_per_unit
+    n, lab, stats, _ = cv2.connectedComponentsWithStats((ink > 0).astype(np.uint8), connectivity=8)
+    w, h, a = stats[:, cv2.CC_STAT_WIDTH], stats[:, cv2.CC_STAT_HEIGHT], stats[:, cv2.CC_STAT_AREA]
+    small = (np.maximum(w, h) < lim) & (a < 0.45 * w * h)
+    small[0] = False
+    ink[small[lab]] = 0
     return ink
 
 
@@ -85,44 +93,29 @@ class MaskSet:
     def steps(self) -> list[int]:
         return sorted({int(round(d * self.ppu)) for d in DILATE_STEPS_PT})
 
-
-def _fill(ms: MaskSet, variant: str, seed: tuple[int, int], dil: int) -> np.ndarray | None:
-    mask = ms.get(variant, 0)
-    m = ms.get(variant, dil)
-    h, w = m.shape
-    sx, sy = seed
-    if m[sy, sx] != 0:
-        # seed landed on ink (glyph remnant / hatch / dilation band): nearest free pixel
-        found = False
-        for r in range(2, 30 + dil, 2):
-            y0, x0 = max(sy - r, 0), max(sx - r, 0)
-            ys, xs = np.nonzero(m[y0:sy + r + 1, x0:sx + r + 1] == 0)
-            if len(xs):
-                i = int(np.argmin((ys + y0 - sy) ** 2 + (xs + x0 - sx) ** 2))
-                sx, sy = x0 + int(xs[i]), y0 + int(ys[i])
-                found = True
-                break
-        if not found:
-            return None
-    ff = np.zeros((h + 2, w + 2), np.uint8)
-    ff[1:-1, 1:-1] = (m > 0).astype(np.uint8)
-    cv2.floodFill(np.zeros((h, w), np.uint8), ff, (sx, sy), 1, flags=4 | (2 << 8) | cv2.FLOODFILL_MASK_ONLY)
-    region = (ff[1:-1, 1:-1] == 2).astype(np.uint8)
-    if dil > 0:
-        # grow back over the dilation band, but never into real ink, and stay connected to the seed
-        k = cv2.getStructuringElement(cv2.MORPH_RECT, (2 * dil + 1, 2 * dil + 1))
-        region = cv2.dilate(region, k) & (mask == 0).astype(np.uint8)
-        n, lab = cv2.connectedComponents(region, connectivity=4)
-        if n > 2:
-            lv = lab[sy, sx]
-            if lv == 0:
-                vals, counts = np.unique(lab[lab > 0], return_counts=True)
-                lv = vals[np.argmax(counts)]
-            region = (lab == lv).astype(np.uint8)
-    return region
+    def tree(self, variant: str, dil_px: int) -> dict:
+        """Containment tree of the (dilated) ink: ink outlines and the enclosed holes (rooms, furniture
+        interiors, ...). RETR_TREE alternates ink (even depth) and holes (odd depth)."""
+        key = ("tree", variant, dil_px)
+        if key not in self._cache:
+            m = self.get(variant, dil_px)
+            contours, hier = cv2.findContours((m > 0).astype(np.uint8), cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
+            hier = hier[0] if hier is not None else np.zeros((0, 4), int)
+            n = len(contours)
+            depth = np.zeros(n, int)
+            for i in range(n):
+                d, p = 0, hier[i][3]
+                while p != -1:
+                    d += 1
+                    p = hier[p][3]
+                depth[i] = d
+            rects = np.array([cv2.boundingRect(c) for c in contours]).reshape(-1, 4)
+            self._cache[key] = {"contours": contours, "hier": hier, "depth": depth, "rects": rects}
+        return self._cache[key]
 
 
-def _to_region(region: np.ndarray, px_per_unit: float, dil: int) -> Region | None:
+def _to_region(region: np.ndarray, px_per_unit: float, dil: int, offset: tuple = (0, 0),
+               shape: tuple | None = None) -> Region | None:
     contours, hier = cv2.findContours(region, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     if not contours:
         return None
@@ -132,24 +125,100 @@ def _to_region(region: np.ndarray, px_per_unit: float, dil: int) -> Region | Non
     if len(approx) < 3:
         return None
     s = 1.0 / px_per_unit
-    poly = [[round(float(x) * s, 2), round(float(y) * s, 2)] for x, y in approx]
+    ox, oy = offset
+    poly = [[round(float(x + ox) * s, 2), round(float(y + oy) * s, 2)] for x, y in approx]
     area_px = float(region.sum())
     per_px = float(cv2.arcLength(approx.reshape(-1, 1, 2), True))
     x, y, w, h = cv2.boundingRect(c)
-    H, W = region.shape
+    x, y = x + ox, y + oy
+    H, W = shape or region.shape
     touches = x <= 1 or y <= 1 or x + w >= W - 1 or y + h >= H - 1
     return Region(poly, area_px * s * s, per_px * s, (x * s, y * s, (x + w) * s, (y + h) * s), dil, touches)
 
 
+def _deepest_hole(t: dict, sx: int, sy: int) -> int:
+    rects, depth = t["rects"], t["depth"]
+    if not len(rects):
+        return -1
+    inside = (rects[:, 0] <= sx) & (sx < rects[:, 0] + rects[:, 2]) & (rects[:, 1] <= sy) & \
+             (sy < rects[:, 1] + rects[:, 3]) & (depth % 2 == 1)
+    best, best_area = -1, None
+    for i in np.nonzero(inside)[0]:
+        if cv2.pointPolygonTest(t["contours"][i], (float(sx), float(sy)), False) >= 0:
+            a = rects[i][2] * rects[i][3]
+            if best_area is None or a < best_area:
+                best, best_area = int(i), a
+    return best
+
+
+def _hole_chain(t: dict, h: int, sheet_area: float) -> list[tuple[int, bool]]:
+    """Holes from the seed outwards: [(hole, looks_like_room)].
+
+    A hole is a room when the ink around it is the wall network: either much bigger than the hole, or
+    lying on the open sheet (not inside another enclosed space). Otherwise it is the inside of furniture
+    or a fixture (a table, a shower cubicle) sitting in a room, and the room is further out."""
+    out = []
+    hier, rects = t["hier"], t["rects"]
+    while h != -1:
+        ink = hier[h][3]
+        if ink == -1:
+            break
+        hb = rects[h][2] * rects[h][3]
+        ib = rects[ink][2] * rects[ink][3]
+        outer = hier[ink][3]
+        on_sheet = outer == -1 or rects[outer][2] * rects[outer][3] > 0.25 * sheet_area
+        out.append((h, ib >= 3.0 * hb or on_sheet))
+        h = outer
+    return out
+
+
+def _hole_region(ms: MaskSet, variant: str, t: dict, h: int, dil: int) -> tuple[np.ndarray, tuple, float]:
+    """Filled room mask (crop) grown back by the dilation, minus solid islands (columns / shafts).
+    Furniture outlines inside the room do not reduce the floor area."""
+    H, W = ms.base.shape
+    x, y, w, hh = t["rects"][h]
+    pad = dil + 3
+    x0, y0 = max(x - pad, 0), max(y - pad, 0)
+    x1, y1 = min(x + w + pad, W), min(y + hh + pad, H)
+    crop = np.zeros((y1 - y0, x1 - x0), np.uint8)
+    cv2.drawContours(crop, t["contours"], h, 1, thickness=cv2.FILLED, offset=(-x0, -y0))
+    if dil > 0:
+        crop = cv2.dilate(crop, cv2.getStructuringElement(cv2.MORPH_RECT, (2 * dil + 1, 2 * dil + 1)))
+    base = ms.get(variant, 0)[y0:y1, x0:x1] > 0
+    # straighten notches made by fixtures drawn against walls (shower trays, worktops, sofas): fill to the
+    # bounding rectangle when what's missing is light linework rather than solid wall / column
+    pts = cv2.findNonZero(crop)
+    if pts is not None:
+        rx, ry, rw, rh = cv2.boundingRect(pts)
+        rect = np.zeros_like(crop)
+        rect[ry:ry + rh, rx:rx + rw] = 1
+        notch = (rect > 0) & (crop == 0)
+        if crop.sum() >= 0.8 * rect.sum() and notch.any():
+            if base[notch].mean() < 0.35:
+                crop = rect
+    deduct = 0.0
+    # solid islands fully inside the room = columns / shafts (net areas deduct them)
+    n, lab, stats, _ = cv2.connectedComponentsWithStats((base & (crop > 0)).astype(np.uint8), connectivity=8)
+    for i in range(1, n):
+        cx, cy, cw, ch, ca = stats[i]
+        if cw < 3 or ch < 3 or cx == 0 or cy == 0 or cx + cw >= crop.shape[1] or cy + ch >= crop.shape[0]:
+            continue
+        if ca >= 0.6 * cw * ch and ca > 25:
+            touches_edge = not crop[max(cy - 2, 0):cy + ch + 2, max(cx - 2, 0):cx + cw + 2].all()
+            if not touches_edge:
+                deduct += float(ca)
+    return crop, (x0, y0), deduct
+
+
 def detect_region(ms: MaskSet, seed_units: tuple[float, float], expected_area_units: float | None = None,
                   min_area_units: float | None = None, max_area_frac: float = 0.25) -> Region | None:
-    """Flood-fill the room containing seed.
+    """Measure the room around seed.
 
-    Candidates = {plain mask, mask without thin hatch lines} x {increasing dilations that bridge door
-    gaps}. A candidate 'leaks' when it touches the sheet border or exceeds max_area_frac of the sheet.
-    With an expected area (from a 'BATH 1800x2000' label) the closest candidate wins. Otherwise the
-    smallest *stable* candidate wins (area barely changes at the next dilation step): leaks through a
-    door collapse once the gap is bridged, after which the room itself stays stable.
+    For each wall-mask variant (plain / thin hatch removed) and each dilation step (bridges door gaps),
+    find the innermost enclosed hole under the seed and walk outwards past furniture interiors to the
+    room. With an expected area (from a 'BATH 1800x2000' label) the candidate closest to it wins;
+    otherwise the smallest stable candidate wins (a leak through a door collapses once the gap is
+    bridged, after which the room itself stays stable).
     """
     px = ms.ppu
     H, W = ms.base.shape
@@ -157,39 +226,85 @@ def detect_region(ms: MaskSet, seed_units: tuple[float, float], expected_area_un
     sy = int(min(max(seed_units[1] * px, 0), H - 1))
     total = float(H * W)
     min_px = max(50.0, (min_area_units or 0) * px * px)
+    exp_px = expected_area_units * px * px if expected_area_units else None
 
-    def ok(reg: np.ndarray, a: float) -> bool:
-        return min_px <= a <= total * max_area_frac and not (reg[[0, -1], :].any() or reg[:, [0, -1]].any())
-
-    best: tuple | None = None
+    cands = []  # (variant, dil, step_index, hole, area_px)
     for variant in ("base", "open"):
-        series = []
-        for dil in ms.steps():
-            reg = _fill(ms, variant, (sx, sy), dil)
-            if reg is None:
-                series.append((dil, None, 0.0))
+        steps = ms.steps()
+        for si, dil in enumerate(steps):
+            t = ms.tree(variant, dil)
+            h = _deepest_hole(t, sx, sy)
+            if h == -1:
+                cands.append((variant, dil, si, None, 0.0, False))
                 continue
-            series.append((dil, reg, float(reg.sum())))
-        good = [(i, d, r, a) for i, (d, r, a) in enumerate(series) if r is not None and ok(r, a)]
-        if not good:
-            continue
-        if expected_area_units:
-            exp_px = expected_area_units * px * px
-            i, d, r, a = min(good, key=lambda t: abs(np.log(t[3] / exp_px)))
-            err = abs(np.log(a / exp_px))
-            if best is None or err < best[0]:
-                best = (err, r, d)
-            continue
-        stable = []
-        for i, d, r, a in good:
-            nxt = series[i + 1][2] if i + 1 < len(series) else a
-            if nxt >= 0.85 * a:
-                stable.append((a, d, r))
-        if stable:
-            a, d, r = min(stable, key=lambda t: t[0])
-            return _to_region(r, px, d)
-    if best is not None:
-        return _to_region(best[1], px, best[2])
+            chain = _hole_chain(t, h, total)
+            chosen = None
+            outermost = None
+            for hole, roomish in chain:
+                x, y, w, hh = t["rects"][hole]
+                if x <= 1 or y <= 1 or x + w >= W - 1 or y + hh >= H - 1:
+                    break
+                a = float(cv2.contourArea(t["contours"][hole]))
+                if a > total * max_area_frac:
+                    break
+                if exp_px:
+                    cands.append((variant, dil, si, hole, a, roomish))
+                if a >= min_px * 0.5:
+                    outermost = (hole, a)
+                if roomish and a >= min_px * 0.5 and chosen is None:
+                    chosen = (hole, a)
+            # a sheet whose only enclosure is the room itself (no wall network around it)
+            chosen = chosen or outermost
+            if not exp_px:
+                cands.append((variant, dil, si, chosen[0] if chosen else None, chosen[1] if chosen else 0.0, True))
+
+    grown: dict = {}
+
+    def area_back(c) -> float:
+        """Area of the hole grown back over the dilation band (what the room really measures)."""
+        variant, dil, si, hole, a, _ = c
+        if hole is None:
+            return 0.0
+        key = (variant, dil, hole)
+        if key not in grown:
+            if dil == 0:
+                grown[key] = a
+            else:
+                crop, _, _ = _hole_region(ms, variant, ms.tree(variant, dil), hole, dil)
+                grown[key] = float(crop.sum())
+        return grown[key]
+
+    def build(c) -> Region | None:
+        variant, dil, si, hole, a, _ = c
+        t = ms.tree(variant, dil)
+        crop, (x0, y0), deduct = _hole_region(ms, variant, t, hole, dil)
+        reg = _to_region(crop, px, dil, offset=(x0, y0), shape=(H, W))
+        if reg is not None and deduct:
+            reg.area_units = max(reg.area_units - deduct / (px * px), 0.0)
+        return reg
+
+    valid = [c for c in cands if c[3] is not None and area_back(c) >= min_px]
+    if not valid:
+        return None
+    if exp_px:
+        best = min(valid, key=lambda c: (abs(np.log(area_back(c) / exp_px)) + (0 if c[5] else 0.15)))
+        return build(best)
+    stable = []
+    for variant in ("base", "open"):
+        series = [c for c in cands if c[0] == variant]
+        for i, c in enumerate(series):
+            if c[3] is None or area_back(c) < min_px:
+                continue
+            nxt = series[i + 1] if i + 1 < len(series) else c
+            na = area_back(nxt) if nxt[3] is not None else 0.0
+            if na >= 0.85 * area_back(c):
+                stable.append(c)
+    # the plain mask first (stable, then any); the de-hatched mask also loses thin walls, so it is only
+    # used when the plain mask found nothing
+    for pool in ([c for c in stable if c[0] == "base"], [c for c in valid if c[0] == "base"],
+                 [c for c in stable if c[0] == "open"], valid):
+        if pool:
+            return build(min(pool, key=area_back))
     return None
 
 

@@ -83,3 +83,44 @@ def make_plan(path: Path, with_scale_text: bool = True, door_gap: bool = True) -
         page.insert_text((900, 805), "SCALE 1:100 @ A3", fontsize=8)
     doc.save(path)
     return {"bedroom": (4.0 * 3.6), "bath": 1.8 * 2.0, "kitchen": 2.8 * 3.6}
+
+
+def make_rotated_furnished_plan(path: Path) -> dict:
+    """GCC-style sheet: labels written vertically (rotated 90°) with the size on the next line, a two-line
+    name ('MASTER' / 'BEDROOM'), and a dining table drawn under the DINING label (the fill must step out
+    of the table to the room). Rooms are fully enclosed, no scale text: the scale comes from the labels."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=1190, height=842)
+    ox, oy = 150, 150
+
+    def wall(x0, y0, x1, y1):
+        page.draw_rect(pymupdf.Rect(ox + mm(x0), oy + mm(y0), ox + mm(x1), oy + mm(y1)),
+                       color=(0, 0, 0), fill=(0.6, 0.6, 0.6), width=0.5)
+
+    W, H = 12400, 5200
+    wall(0, 0, W, 200)
+    wall(0, H - 200, W, H)
+    wall(0, 0, 200, H)
+    wall(W - 200, 0, W, H)
+    wall(5200, 0, 5400, H)    # DINING 5000 x 4800 | MASTER BEDROOM
+    wall(9400, 0, 9600, H)    # MASTER BEDROOM 4000 x 4800 | BATH 2600 x 4800
+    # dining table + chairs (furniture outlines) under the label
+    tx0, ty0 = 1600, 1700
+    page.draw_rect(pymupdf.Rect(ox + mm(tx0), oy + mm(ty0), ox + mm(tx0 + 2200), oy + mm(ty0 + 1400)),
+                   color=(0, 0, 0), width=0.4)
+    for k in range(3):
+        cx = tx0 + 300 + k * 700
+        page.draw_rect(pymupdf.Rect(ox + mm(cx), oy + mm(ty0 - 450), ox + mm(cx + 400), oy + mm(ty0 - 50)),
+                       color=(0, 0, 0), width=0.3)
+
+    def vlabel(x, y, *lines):
+        # rotate=90: text reads bottom-to-top, successive lines stack to the right
+        for i, t in enumerate(lines):
+            page.insert_text((ox + mm(x) + i * 9, oy + mm(y)), t, fontsize=7, rotate=90)
+
+    vlabel(2600, 2900, "DINING", "5000x4800")
+    vlabel(7200, 3300, "MASTER", "BEDROOM", "4000x4800")
+    vlabel(10800, 3000, "BATH", "2600x4800")
+    page.insert_text((900, 790), "GROUND FLOOR PLAN", fontsize=12)
+    doc.save(path)
+    return {"DINING": 5.0 * 4.8, "MASTER BEDROOM": 4.0 * 4.8, "BATH": 2.6 * 4.8}

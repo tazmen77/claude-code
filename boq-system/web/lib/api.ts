@@ -55,7 +55,7 @@ export interface PageInfo {
   sheet_type: string;
   include: boolean;
   mm_per_unit: number | null;
-  scale_source: "none" | "text" | "labels" | "calibrated";
+  scale_source: "none" | "text" | "labels" | "calibrated" | "set";
   scale_confirmed: boolean;
   scale_note: string;
   units: "pt" | "px";
@@ -197,6 +197,11 @@ export const api = {
     req<PageInfo>(`/pages/${id}/calibrate`, { method: "POST", body: json({ p1, p2, distance_mm }) }),
   detect: (id: string, use_vision = false) =>
     req<{ info: Record<string, unknown>; page: PageInfo }>(`/pages/${id}/detect`, {
+      method: "POST",
+      body: json({ use_vision }),
+    }),
+  detectAll: (projectId: string, use_vision = false) =>
+    req<{ pages: number; rooms: number; project: Project }>(`/projects/${projectId}/detect-all`, {
       method: "POST",
       body: json({ use_vision }),
     }),

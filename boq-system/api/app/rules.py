@@ -7,15 +7,15 @@ import re
 # Keywords are matched as whole words against the upper-cased room name (Arabic as-is).
 DEFAULT_RULES = {
     "wet": ["BATH", "BATHROOM", "TOILET", "WC", "W.C", "W.C.", "POWDER", "WASH", "WASHROOM", "LAUNDRY",
-            "SHOWER", "ABLUTION", "WUDU", "LAV", "LAVATORY", "MAID BATH", "M.BATH", "BTH",
+            "SHOWER", "ABLUTION", "WUDU", "LAV", "LAVATORY", "MAID BATH", "M.BATH", "BTH", "T&B", "TOILET & BATH",
             "حمام", "دورة مياه", "مغسلة", "غسيل", "وضوء", "تواليت"],
     "kitchen": ["KITCHEN", "KITCHENETTE", "PANTRY", "OUTDOOR KITCHEN", "DIRTY KITCHEN", "مطبخ"],
     "external": ["BALCONY", "TERRACE", "ROOF", "PARKING", "GARAGE", "CAR PORCH", "PORCH", "GARDEN", "YARD",
-                 "POOL", "COURTYARD", "SHAFT", "DUCT", "VOID", "OPEN TO SKY", "بلكونة", "شرفة", "سطح", "موقف",
+                 "POOL", "COURTYARD", "OUTDOOR", "BBQ", "SWIMMING", "LIFT", "ELEVATOR", "SHAFT", "DUCT", "VOID", "OPEN TO SKY", "بلكونة", "شرفة", "سطح", "موقف",
                  "حديقة", "فناء", "مسبح"],
     "dry": ["BEDROOM", "BED", "MASTER", "LIVING", "MAJLIS", "MAJLES", "DINING", "HALL", "LOBBY", "CORRIDOR",
             "PASSAGE", "STORE", "STORAGE", "DRESS", "DRESSING", "WARDROBE", "W.I.C", "WALK-IN", "MAID", "DRIVER",
-            "GUARD", "OFFICE", "STUDY", "FAMILY", "ENTRANCE", "ENTRY", "FOYER", "STAIR", "STAIRS", "GYM", "CINEMA",
+            "GUARD", "OFFICE", "STUDY", "FAMILY", "GAMING", "GAME", "COFFEE", "LIFT LOBBY", "ENTRANCE", "ENTRY", "FOYER", "STAIR", "STAIRS", "GYM", "CINEMA",
             "PRAYER", "ELEC", "ELECTRICAL", "MECH", "PUMP", "SITTING", "RECEPTION", "GUEST", "LOUNGE", "PLAY",
             "LIBRARY", "ROOM", "BED ROOM", "غرفة", "نوم", "معيشة", "مجلس", "طعام", "صالة", "ممر", "مخزن", "خادمة",
             "سائق", "مكتب", "مدخل", "درج", "استقبال"],
@@ -58,16 +58,25 @@ def _kw_regex(keyword: str) -> re.Pattern:
 
 
 def classify(name: str, rules: dict) -> tuple[str, str | None]:
-    """Return (category, matched keyword). Order: wet > kitchen > external > dry. Unmatched -> dry."""
+    """Return (category, matched keyword).
+
+    Keywords that are part of a longer matched keyword drop out ('LIFT' in 'LIFT LOBBY', 'OUTDOOR' in
+    'OUTDOOR KITCHEN', 'MAID' in 'MAID BATH'); among the rest wet > kitchen > external > dry, so
+    'OUTDOOR T&B' and 'MAID'S T&B' are wet. Unmatched -> dry."""
     n = " ".join(name.upper().split())
     if not n:
         return "dry", None
-    for cat in ("wet", "kitchen", "external", "dry"):
-        # longest keywords first so "MAID BATH" wins over "MAID"
-        for kw in sorted(rules.get(cat, []), key=len, reverse=True):
-            if kw and _kw_regex(kw).search(n):
-                return cat, kw
-    return "dry", None
+    hits = []
+    for rank, cat in enumerate(("wet", "kitchen", "external", "dry")):
+        for kw in rules.get(cat, []):
+            k = kw.upper().strip()
+            if k and _kw_regex(k).search(n):
+                hits.append((rank, cat, k))
+    hits = [h for h in hits if not any(h[2] != o[2] and h[2] in o[2] for o in hits)]
+    if not hits:
+        return "dry", None
+    rank, cat, kw = min(hits, key=lambda h: (h[0], -len(h[2])))
+    return cat, kw
 
 
 def all_room_keywords(rules: dict) -> list[str]:

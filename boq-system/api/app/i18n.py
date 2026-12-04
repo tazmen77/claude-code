@@ -35,7 +35,8 @@ T = {
         "finish": {"porcelain": "porcelain tiles", "ceramic": "ceramic tiles", "marble": "marble",
                    "vinyl": "vinyl", "parquet": "timber parquet", "other": "as specified"},
         "units": {"m2": "m²", "m": "m", "nr": "nr"},
-        "scale_src": {"text": "from sheet text", "labels": "from room label sizes", "calibrated": "calibrated"},
+        "scale_src": {"text": "from sheet text", "labels": "from room label sizes", "calibrated": "calibrated",
+                      "set": "same as another sheet of the set"},
         "issues": {
             "scale_missing": "Scale not set for sheet: {sheet}",
             "scale_unconfirmed": "Scale detected automatically ({how}) — please confirm for sheet: {sheet}",
@@ -87,7 +88,8 @@ T = {
         "finish": {"porcelain": "بلاط بورسلين", "ceramic": "بلاط سيراميك", "marble": "رخام", "vinyl": "فينيل",
                    "parquet": "باركيه خشبي", "other": "حسب المواصفات"},
         "units": {"m2": "م²", "m": "م.ط", "nr": "عدد"},
-        "scale_src": {"text": "من نص اللوحة", "labels": "من مقاسات أسماء الغرف", "calibrated": "معاير"},
+        "scale_src": {"text": "من نص اللوحة", "labels": "من مقاسات أسماء الغرف", "calibrated": "معاير",
+                      "set": "مطابق للوحة أخرى من المجموعة"},
         "issues": {
             "scale_missing": "لم يتم تحديد مقياس الرسم للوحة: {sheet}",
             "scale_unconfirmed": "تم اكتشاف المقياس تلقائياً ({how}) — يرجى التأكيد للوحة: {sheet}",

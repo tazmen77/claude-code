@@ -21,6 +21,16 @@ Upload construction drawings → measure areas (wet/dry), read legends, count/me
 | VF240044 villa | 55 | text + vectors; room labels carry size e.g. `BATH 1800x2000` | direct, best area source |
 | STAMPED | 10 | no text layer (outlined) | Claude vision / OCR |
 
+## Tuning against the samples (Phase 1)
+| Set | What the pipeline does now |
+|---|---|
+| VF240044 | Labels are **rotated 90°** with the size on the next line (`BATH` / `1800x2000`, `GUEST ROOM (4000X 4000)`); read via PyMuPDF line direction. No `1:N` text on plans → scale inferred from label sizes vs measured outlines, snapped to 1:100, shared across the set. Furniture drawn in rooms (labels sit on tables) → containment tree walks out of furniture to the room. Thermal / net-area copies and MEP/structure sheets auto-excluded. 35 label-checked rooms: 32 within 5%, all within 10%; where an outline can't be confirmed (>10% off) the label size is used and flagged. |
+| 2709 Architectural | No sizes on labels; two-line names (`MASTER` / `BEDROOM`), finish tags under each name (`F-2 W-1 C-1 SK-1`). Scale `1:100` from text, confirmed against grid dimensions. Room-name text style is learned so unlisted names (`GAMING AREA`, `COFFEE CORNER`, `DRY`) are still found. Open-plan spaces with two labels merge into one room. Dimension strings are to grid / centrelines, not internal faces — measured internal areas are smaller, as expected. |
+| 2709 Structural | Classified structural; excluded from finishes (gross quantities later). |
+| STAMPED | Same building as 2709, outlined text, A3. Needs Claude vision for labels (API key in Settings). Tap-to-measure works but over-measures on A3 double-line walls (cavities ~3 pt); prefer the vector set when both exist. |
+
+Next: read the finish-tag codes (`F-2`, `W-1`, `C-1`, `SK-1`) and the finishes legend so each room gets its specified finish, and validate VF areas against its "Net Area Plan" sheets.
+
 ## Phases
 1. Areas: upload, viewer, scale calibration, rooms, wet/dry, walls/skirting/ceilings, review overlay, POMI export (xlsx + pdf).
 2. Electrical: legend reading, point counts, cable/conduit length estimates.
@@ -30,5 +40,5 @@ Upload construction drawings → measure areas (wet/dry), read legends, count/me
 ## Stack
 Next.js + TypeScript + Tailwind/shadcn (RTL), Python FastAPI service (PyMuPDF, OpenCV/OCR, Claude vision), PostgreSQL, file storage.
 
-## Next session
-Inspect plan + legend pages in samples, tune room detection, scaffold `boq-system/` app, build Phase 1.
+## Status
+Phase 1 built (`api/` FastAPI, `web/` Next.js) and tuned on the four samples above.

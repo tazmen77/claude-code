@@ -31,6 +31,8 @@ def test_parse_dims():
     ("BATH", "wet"), ("MASTER BATHROOM", "wet"), ("W.C", "wet"), ("MAID BATH", "wet"), ("LAUNDRY", "wet"),
     ("KITCHEN", "kitchen"), ("BEDROOM 2", "dry"), ("MAJLIS", "dry"), ("BALCONY", "external"),
     ("حمام", "wet"), ("مطبخ", "kitchen"), ("غرفة نوم", "dry"), ("STORE", "dry"),
+    ("OUTDOOR T&B", "wet"), ("MAID'S T&B", "wet"), ("T&B-02", "wet"), ("OUTDOOR KITCHEN", "kitchen"),
+    ("LIFT LOBBY", "dry"), ("LIFT", "external"), ("BBQ AREA & OUTDOOR SITTING", "external"), ("GYM T&B", "wet"),
 ])
 def test_classify(name, cat):
     assert classify(name, DEFAULT_RULES)[0] == cat
@@ -141,3 +143,38 @@ def test_image_upload():
     assert det["info"].get("needs_vision_key")
     f = client.post(f"/api/pages/{page['id']}/fill", json={"x": 300, "y": 250}).json()
     assert f["area_units"] == pytest.approx(394 * 294, rel=0.05)
+
+
+def test_rotated_labels_furniture_and_label_scale():
+    from tests.fixtures import make_rotated_furnished_plan
+    p = client.post("/api/projects", json={"name": "Rotated"}).json()
+    path = Path(TMP) / "rot.pdf"
+    expect = make_rotated_furnished_plan(path)
+    with path.open("rb") as fh:
+        page = client.post(f"/api/projects/{p['id']}/drawings",
+                           files=[("files", ("rot.pdf", fh, "application/pdf"))]).json()[0]["pages"][0]
+    assert page["sheet_type"] == "plan" and page["include"] and page["mm_per_unit"] is None
+    res = client.post(f"/api/projects/{p['id']}/detect-all", json={}).json()
+    pg = client.get(f"/api/pages/{page['id']}").json()
+    rooms = {r["name"]: r for r in pg["rooms"]}
+    assert set(rooms) == set(expect), rooms.keys()
+    assert rooms["MASTER BEDROOM"]["label_dims_mm"] == [4000, 4800]
+    assert pg["scale_source"] == "labels"
+    assert pg["mm_per_unit"] == pytest.approx(25.4 / 72 * 100, rel=0.01)  # snapped to 1:100
+    for name, area in expect.items():
+        assert rooms[name]["qty"]["area_m2"] == pytest.approx(area, rel=0.05), name
+    # the table under the DINING label must not be measured as the room
+    assert rooms["DINING"]["qty"]["source"] == "polygon"
+    assert res["rooms"] == 3
+
+
+def test_sheet_classification_and_dedupe():
+    from app.ingest import classify_sheet
+    L = lambda t, s=12: {"text": t, "size": s}  # noqa: E731
+    assert classify_sheet([L("GROUND FLOOR PLAN")], 5)[0] == "plan"
+    assert classify_sheet([L("GROUND FLOOR THERMAL PLAN")], 5)[0] == "derived"
+    assert classify_sheet([L("FIRST FLOOR ELECTRICAL LAYOUT")], 5)[0] == "mep"
+    assert classify_sheet([L("FOUNDATION PLAN")], 0)[0] == "structural"
+    assert classify_sheet([L("FRONT ELEVATION")], 0)[0] == "other"
+    assert classify_sheet([L("FRONT BOUNDARY WALL PLAN")], 2)[0] == "other"
+    assert classify_sheet([L("ROOF DECK PLAN")], 3)[1] == "Roof Deck"

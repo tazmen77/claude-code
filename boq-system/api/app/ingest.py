@@ -16,12 +16,14 @@ TARGET_ZOOM = 3.0         # ~216 dpi for vector pages
 COMMON_SCALES = {10, 20, 25, 50, 75, 100, 125, 150, 200, 250, 300, 400, 500, 1000}
 PT_TO_MM = 25.4 / 72.0
 
-DIMS_RE = re.compile(r"(\d{1,5}(?:[.,]\d{1,3})?)\s*[xX×*]\s*(\d{1,5}(?:[.,]\d{1,3})?)")
+DIMS_RE = re.compile(r"(\d{1,5}(?:[.,]\d{1,3})?)\s*(?:MM?)?\s*[xX×*]\s*(\d{1,5}(?:[.,]\d{1,3})?)(?:\s*MM?\b)?")
+TAG_RE = re.compile(r"\s+\b[A-Z]{1,3}-?\d{1,2}[A-Z]?\b")  # finish / door / window tags: R-1, EW-1, D2
 AREA_RE = re.compile(r"(\d{1,4}(?:[.,]\d{1,2})?)\s*(?:M2|M²|SQ\.?M|SQM|م2|م²)", re.I)
 SCALE_RE = re.compile(r"(?<![\d.])1\s*:\s*(\d{1,4})(?![\d.])")
-LEVEL_RE = re.compile(r"\b(BASEMENT|GROUND|FIRST|SECOND|THIRD|FOURTH|MEZZANINE|TYPICAL|ROOF|UPPER|LOWER|"
-                      r"\d+(?:ST|ND|RD|TH))\s+(?:FLOOR|LEVEL)\b(?:\s+PLAN)?")
-TITLE_NOISE = re.compile(r"\b(DETAIL|DETAILS|SECTION|ELEVATION|SCHEDULE|NOTES?|TYPICAL|LEGEND|DRAWING|PROJECT|"
+LEVEL_RE = re.compile(r"\b(BASEMENT|GROUND|FIRST|SECOND|THIRD|FOURTH|MEZZANINE|TYPICAL|UPPER ROOF|ROOF DECK|ROOF|"
+                      r"PENTHOUSE|UPPER|LOWER|\d+(?:ST|ND|RD|TH))\s*(?:FLOOR|LEVEL|PLAN)\b(?:\s+PLAN)?")
+TITLE_NOISE = re.compile(r"\b(DETAIL|DETAILS|SECTION|ELEVATION|SCHEDULE|NOTES?|TYPICAL|LEGEND|DRAWING|PROJECT|LEVEL|SLAB|"
+                         r"FFL|TOS|REVIEW|APPROVAL|STAMP|TOTAL|PLAN|LAYOUT|PROPERTY|"
                          r"CLIENT|CONSULTANT|CONTRACTOR|REVISION|SHEET|TITLE|SCALE|DATE|CHECKED|APPROVED)\b")
 
 
@@ -52,83 +54,146 @@ def parse_dims(text: str) -> list[float] | None:
     return [round(a), round(b)]
 
 
-def _lines_from_words(words: list) -> list[dict]:
-    lines: dict[tuple, dict] = {}
-    for x0, y0, x1, y1, w, b, ln, _wn in words:
-        key = (b, ln)
-        L = lines.setdefault(key, {"words": [], "bbox": [x0, y0, x1, y1]})
-        L["words"].append((x0, w))
-        bb = L["bbox"]
-        bb[0], bb[1], bb[2], bb[3] = min(bb[0], x0), min(bb[1], y0), max(bb[2], x1), max(bb[3], y1)
+def _lines_from_dict(page: pymupdf.Page) -> list[dict]:
+    """Text lines in display space with reading direction and font size (handles rotated labels)."""
+    mat = page.rotation_matrix
+    rot = page.rotation != 0
     out = []
-    for L in lines.values():
-        text = " ".join(w for _, w in sorted(L["words"]))
-        out.append({"text": text, "bbox": L["bbox"]})
+    for blk in page.get_text("dict")["blocks"]:
+        for ln in blk.get("lines", []):
+            text = "".join(sp["text"] for sp in ln["spans"]).strip()
+            if not text:
+                continue
+            r = pymupdf.Rect(ln["bbox"])
+            dx, dy = ln["dir"]
+            if rot:
+                r = r * mat
+                p0, p1 = pymupdf.Point(0, 0) * mat, pymupdf.Point(dx, dy) * mat
+                dx, dy = p1.x - p0.x, p1.y - p0.y
+            size = max(sp["size"] for sp in ln["spans"])
+            sp0 = max(ln["spans"], key=lambda sp: len(sp["text"].strip()))
+            out.append({"text": " ".join(text.split()), "bbox": [r.x0, r.y0, r.x1, r.y1],
+                        "dir": (round(dx, 2), round(dy, 2)), "size": size,
+                        "style": (round(size, 1), sp0.get("font", ""), sp0.get("color", 0))})
     return out
 
 
+def _frame(L: dict) -> tuple[float, float, float]:
+    """Line centre in its own reading frame: u along the text, v towards the next line; half length along u."""
+    dx, dy = L["dir"]
+    x0, y0, x1, y1 = L["bbox"]
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    u = cx * dx + cy * dy
+    v = -cx * dy + cy * dx
+    half = abs((x1 - x0) * dx) / 2 + abs((y1 - y0) * dy) / 2
+    return u, v, half
+
+
+def _build_labels(cand: list[dict], accept, exclude: set) -> tuple[list[dict], set]:
+    """Chain stacked lines per reading direction into labels; accept(name, chain) decides what's a room."""
+    by_dir: dict = {}
+    for c in cand:
+        if c["id"] not in exclude:
+            by_dir.setdefault(c["dir"], []).append(c)
+    labels, used_ids = [], set()
+    for group in by_dir.values():
+        group.sort(key=lambda c: c["v"])
+        used = [False] * len(group)
+        for i, c in enumerate(group):
+            if used[i]:
+                continue
+            chain = [c]
+            used[i] = True
+            last = c
+            while not (last["dims"] or last["area"]):
+                nxt = None
+                for j in range(len(group)):
+                    if used[j]:
+                        continue
+                    d = group[j]
+                    dv = d["v"] - last["v"]
+                    if not (0 < dv <= 1.6 * max(last["size"], d["size"])):
+                        continue
+                    centred = abs(d["u"] - last["u"]) <= max(last["half"], d["half"]) * 0.6 + last["size"]
+                    aligned = abs((d["u"] - d["half"]) - (last["u"] - last["half"])) <= last["size"]
+                    if centred or aligned:
+                        if nxt is None or dv < nxt[1]:
+                            nxt = (j, dv)
+                if nxt is None:
+                    break
+                d = group[nxt[0]]
+                # a new room name right under a complete one is a different label unless tightly spaced
+                if d["kw"] and any(x["kw"] for x in chain) and nxt[1] > 1.35 * last["size"]:
+                    break
+                used[nxt[0]] = True
+                chain.append(d)
+                last = d
+            name_parts, dims, area = [], None, None
+            for x in chain:
+                t = AREA_RE.sub("", DIMS_RE.sub("", x["up"]))
+                t = re.sub(r"[()\[\]]", " ", t).strip(" -:,")
+                if t:
+                    name_parts.append(t)
+                dims = dims or x["dims"]
+                if x["area"] and area is None:
+                    area = _to_float(x["area"].group(1))
+            name = re.sub(r"\s{2,}", " ", " ".join(name_parts)).strip()
+            name = TAG_RE.sub("", " " + name).strip() or name
+            if not name or not accept(name, chain):
+                # release the follower lines: a size line may belong to a chain started above
+                for x in chain[1:]:
+                    used[group.index(x)] = False
+                continue
+            used_ids.update(x["id"] for x in chain)
+            x0 = min(x["bbox"][0] for x in chain)
+            y0 = min(x["bbox"][1] for x in chain)
+            x1 = max(x["bbox"][2] for x in chain)
+            y1 = max(x["bbox"][3] for x in chain)
+            labels.append({"name": name, "dims_mm": dims, "area_m2": area, "bbox": [x0, y0, x1, y1],
+                           "pos": [(x0 + x1) / 2, (y0 + y1) / 2], "dir": list(c["dir"]),
+                           "style": chain[0].get("style")})
+    return labels, used_ids
+
+
 def find_room_labels(lines: list[dict], rules: dict) -> list[dict]:
-    """Find room name labels, optionally with size (e.g. 'BATH 1800x2000') or area text nearby."""
+    """Room labels from text lines.
+
+    Pass 1: stacked lines ('MASTER' / 'BEDROOM' / '4000x3600') are chained in the label's own reading
+    direction (rotated labels are common on GCC plans) and kept when the name contains a room keyword.
+    Pass 2: the text style (font, size, colour) of those labels is learned, and other short all-caps
+    names in the same style are taken as rooms too ('GAMING AREA', 'COFFEE CORNER'), so the keyword list
+    doesn't have to know every room name.
+    """
     keywords = all_room_keywords(rules)
-    kw_re = re.compile(r"(?<![A-Z0-9؀-ۿ])(" + "|".join(re.escape(k) for k in keywords) +
-                       r")(?![A-Z؀-ۿ])")
-    labels = []
-    used_dim_lines: set[int] = set()
+    kw_re = re.compile(r"(?<![A-Z0-9\u0600-\u06FF])(" + "|".join(re.escape(k) for k in keywords) +
+                       r")(?![A-Z\u0600-\u06FF])")
+    cand = []
     for i, L in enumerate(lines):
-        up = L["text"].upper().strip()
+        up = L["text"].upper()
         if len(up) > 40 or len(up.split()) > 6 or TITLE_NOISE.search(up):
             continue
-        if not kw_re.search(up):
+        if len(re.findall(r"[A-Z\u0600-\u06FF]", up)) < 2 and not DIMS_RE.search(up):
             continue
-        name_part = DIMS_RE.sub("", up)
-        name_part = AREA_RE.sub("", name_part)
-        name = re.sub(r"\s{2,}", " ", name_part).strip(" -:,()")
-        if not name or len(name) < 2:
-            continue
-        dims = parse_dims(up)
-        area = None
-        am = AREA_RE.search(up)
-        if am:
-            area = _to_float(am.group(1))
-        x0, y0, x1, y1 = L["bbox"]
-        h = max(y1 - y0, 1.0)
-        cx = (x0 + x1) / 2
-        bbox = [x0, y0, x1, y1]
-        if dims is None or area is None:
-            # look at the lines just below (or above) for a size / area
-            for j, M in enumerate(lines):
-                if j == i or j in used_dim_lines:
-                    continue
-                mx0, my0, mx1, my1 = M["bbox"]
-                mcx = (mx0 + mx1) / 2
-                if abs(mcx - cx) > max(x1 - x0, mx1 - mx0) * 0.8 + h:
-                    continue
-                gap_below = my0 - y1
-                gap_above = y0 - my1
-                if not (-0.3 * h <= gap_below <= 1.8 * h or -0.3 * h <= gap_above <= 1.2 * h):
-                    continue
-                mt = M["text"].upper()
-                if kw_re.search(DIMS_RE.sub("", mt)) and not parse_dims(mt):
-                    continue  # that's another room's name
-                d2 = parse_dims(mt) if dims is None else None
-                a2 = AREA_RE.search(mt) if area is None else None
-                if d2 or a2:
-                    if d2:
-                        dims = d2
-                    if a2:
-                        area = _to_float(a2.group(1))
-                    used_dim_lines.add(j)
-                    bbox = [min(x0, mx0), min(y0, my0), max(x1, mx1), max(y1, my1)]
-        labels.append({
-            "name": name,
-            "dims_mm": dims,
-            "area_m2": area,
-            "bbox": bbox,
-            "pos": [(bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2],
-        })
-    # de-duplicate identical labels at the same spot
+        u, v, half = _frame(L)
+        cand.append({**L, "id": i, "up": up, "u": u, "v": v, "half": half, "dims": parse_dims(up),
+                     "area": AREA_RE.search(up), "kw": bool(kw_re.search(DIMS_RE.sub("", up)))})
+    labels, used = _build_labels(cand, lambda name, chain: bool(kw_re.search(name)), set())
+    styles = {}
+    for lb in labels:
+        if lb.get("style"):
+            styles[lb["style"]] = styles.get(lb["style"], 0) + 1
+    styles = {st for st, n in styles.items() if n >= 3}
+    if styles:
+        def styled(name: str, chain: list) -> bool:
+            if chain[0].get("style") not in styles or len(name.split()) > 4:
+                return False
+            letters = re.sub(r"[^A-Z\u0600-\u06FF]", "", name)
+            return len(letters) >= 3 and name == name.upper()
+        more, _ = _build_labels(cand, styled, used)
+        labels += more
     uniq, seen = [], set()
     for lb in labels:
+        lb.pop("style", None)
         key = (lb["name"], round(lb["pos"][0]), round(lb["pos"][1]))
         if key not in seen:
             seen.add(key)
@@ -143,24 +208,49 @@ def detect_scale_text(all_text: str) -> int | None:
     return Counter(vals).most_common(1)[0][0]
 
 
-def classify_sheet(text: str) -> tuple[str, str, str]:
-    up = text.upper()
+NON_PLAN_RE = re.compile(r"BOUNDARY WALL|SITE PLAN|LOCATION PLAN|KEY PLAN|LANDSCAPE|SETTING ?OUT|GATE")
+TITLE_RE = re.compile(r"\b(PLAN|LAYOUT|ELEVATIONS?|SECTIONS?|DETAILS?|SCHEDULE|LEGEND)\b")
+MEP_RE = re.compile(r"ELECTRICAL|LIGHTING|POWER|DRAINAGE|WATER SUPPLY|WATER LINE|MAN ?HOLE|PLUMBING|SANITARY|HVAC|A/?C |TELEPHONE|"
+                    r"LOW CURRENT|FIRE|CCTV|CONDUIT|LOOPING")
+STRUCT_RE = re.compile(r"STRUCTURAL|FOUNDATION|FOOTING|FRAMING|SLAB LAYOUT|COLUMN|BEAM|REINFORCEMENT|PILE")
+DERIVED_RE = re.compile(r"THERMAL|NET AREA|FURNITURE|CEILING|ROOF DRAINAGE|EPOXY|SETTING ?OUT|DEMOLITION")
+
+
+def classify_sheet(lines: list[dict], n_labels: int) -> tuple[str, str, str]:
+    """(sheet_type, level, title) from the sheet's title lines: the largest text matching PLAN/LAYOUT/... .
+
+    Types: plan (architectural floor plan: measured for finishes), derived (thermal / net-area /
+    furniture / ceiling copies of a plan), mep, structural, other (elevations, sections, details), legend.
+    """
+    titles = [L for L in lines if TITLE_RE.search(L["text"].upper()) and len(L["text"]) <= 60]
+    if titles:
+        big = max(L["size"] for L in titles)
+        titles = [L for L in titles if L["size"] >= 0.7 * big]
+    ttext = " | ".join(L["text"].upper() for L in sorted(titles, key=lambda L: -L["size"]))
     level = ""
-    m = LEVEL_RE.search(up)
+    m = LEVEL_RE.search(ttext) or LEVEL_RE.search(" ".join(L["text"].upper() for L in lines))
     if m:
         level = m.group(0).replace(" PLAN", "").title()
-    if re.search(r"STRUCTURAL|FOUNDATION|SLAB LAYOUT|COLUMN LAYOUT|REINFORCEMENT|BEAM LAYOUT|FOOTING", up):
+    title = titles[0]["text"].strip().title() if titles else ""
+    if titles:
+        title = max(titles, key=lambda L: L["size"])["text"].strip().title()
+    if MEP_RE.search(ttext):
+        kind = "mep"
+    elif STRUCT_RE.search(ttext):
         kind = "structural"
-    elif re.search(r"\bLEGEND\b|SYMBOLS", up) and not re.search(r"FLOOR PLAN|LAYOUT", up):
-        kind = "legend"
-    elif re.search(r"FLOOR PLAN|LAYOUT PLAN|FURNITURE PLAN|FINISH(ES|ING)? PLAN|\bPLAN\b", up):
-        kind = "plan"
-    else:
+    elif NON_PLAN_RE.search(ttext.split("|")[0]):
         kind = "other"
-    title = ""
-    tm = re.search(r"([A-Z][A-Z0-9 &\-]{3,60}(?:PLAN|LAYOUT|ELEVATIONS?|SECTIONS?|DETAILS?))", up)
-    if tm:
-        title = tm.group(1).strip().title()
+    elif re.search(r"\bPLAN\b", ttext) and DERIVED_RE.search(ttext):
+        kind = "derived"
+    elif re.search(r"\b(FLOOR|BASEMENT|GROUND|FIRST|SECOND|ROOF|DECK|MEZZANINE|LEVEL)\b.*\bPLAN|\bPLAN\b", ttext) \
+            and not re.search(r"\bSITE PLAN|LOCATION PLAN|KEY PLAN", ttext.split("|")[0]):
+        kind = "plan"
+    elif re.search(r"LEGEND|SYMBOLS", ttext):
+        kind = "legend"
+    elif titles:
+        kind = "other"
+    else:
+        kind = "plan" if n_labels >= 4 else "other"
     return kind, level, title
 
 
@@ -191,12 +281,12 @@ def ingest_pdf(path: Path, data_dir: Path, page_ids: list[str], rules: dict) -> 
         page.get_pixmap(matrix=pymupdf.Matrix(thumb_zoom, thumb_zoom), alpha=False).save(d / "thumb.png")
 
         words = _words_display_space(page)
-        lines = _lines_from_words(words)
+        lines = _lines_from_dict(page)
         all_text = "\n".join(L["text"] for L in lines)
         has_text = len(words) >= 8
-        kind, level, title = classify_sheet(all_text)
-        scale_n = detect_scale_text(all_text) if has_text else None
         labels = find_room_labels(lines, rules) if has_text else []
+        kind, level, title = classify_sheet(lines, len(labels))
+        scale_n = detect_scale_text(all_text) if has_text else None
         results.append({
             "index": idx,
             "width": rect.width,

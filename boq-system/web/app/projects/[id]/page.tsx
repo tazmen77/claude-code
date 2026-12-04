@@ -135,6 +135,22 @@ export default function Workspace() {
     }
   };
 
+  const detectAll = async () => {
+    if (!confirm(t.confirmDetect)) return;
+    setBusy(true);
+    try {
+      const res = await api.detectAll(id, false);
+      setProject(res.project);
+      if (pageId) setPage(await api.page(pageId));
+      touch();
+      toast(fmt(t.detectedAll, { n: res.rooms, m: res.pages }), "ok");
+    } catch (e) {
+      err(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const patchPage = async (b: Parameters<typeof api.patchPage>[1]) => {
     if (!page) return;
     try {
@@ -232,7 +248,7 @@ export default function Workspace() {
 
   const allPages = useMemo(() => project?.drawings.flatMap((d) => d.pages) ?? [], [project]);
   const scaleLabel = (pg: PageInfo) =>
-    ({ none: t.scaleNone, text: t.scaleFromText, labels: t.scaleFromLabels, calibrated: t.scaleCalibrated })[pg.scale_source];
+    ({ none: t.scaleNone, text: t.scaleFromText, labels: t.scaleFromLabels, calibrated: t.scaleCalibrated, set: t.scaleFromSet })[pg.scale_source];
   const ratioOf = (pg: PageInfo) => (pg.mm_per_unit && pg.units === "pt" ? Math.round(pg.mm_per_unit / (25.4 / 72)) : null);
 
   if (!project)
@@ -391,6 +407,9 @@ export default function Workspace() {
                   {t.included}
                 </label>
                 <div className="ms-auto flex gap-2">
+                  <Button size="sm" icon={<Layers size={15} />} onClick={detectAll} disabled={busy}>
+                    <span className="max-lg:hidden">{t.detectAll}</span>
+                  </Button>
                   {visionOn && (
                     <Button size="sm" icon={<Sparkles size={15} />} onClick={() => detect(true)} disabled={busy}>
                       <span className="max-md:hidden">{t.detectVision}</span>

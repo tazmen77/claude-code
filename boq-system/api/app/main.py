@@ -210,16 +210,37 @@ def upload_drawings(pid: str, files: list[UploadFile] = File(...), db: Session =
             pg.width, pg.height = res["width"], res["height"]
             pg.has_text, pg.sheet_type = res["has_text"], res["sheet_type"]
             pg.level, pg.title, pg.analysis = res["level"], res["title"], res["analysis"]
-            # plans without room labels (elevations, details, structure) start excluded from the BOQ
-            pg.include = res["sheet_type"] in ("plan", "unknown") or bool(res["analysis"]["labels"])
+            # only architectural floor plans with room labels (or unreadable scans) start in the BOQ;
+            # thermal / net-area copies, MEP layouts, structure, elevations and details start excluded
+            pg.include = (res["sheet_type"] == "plan" and bool(res["analysis"]["labels"])) or \
+                res["sheet_type"] == "unknown"
             st = res["analysis"].get("scale_text")
             if st and res["analysis"]["units"] == "pt":
                 pg.mm_per_unit, pg.scale_source = ingest.PT_TO_MM * st, "text"
                 pg.scale_note = f"1:{st} from sheet text"
+        _dedupe_plan_pages(pages)
         d.page_count = len(pages)
         db.flush()
         out.append({"id": d.id, "filename": d.filename, "pages": [page_json(pg) for pg in pages]})
     return out
+
+
+def _dedupe_plan_pages(pages: list[Page]) -> None:
+    """A set often repeats a floor plan (furniture / finishes / area copies). Keep the first copy of each
+    level in the BOQ so areas aren't counted twice; the user can switch any sheet back on."""
+    kept: list[tuple[str, set]] = []
+    for pg in pages:
+        if not pg.include or pg.sheet_type != "plan":
+            continue
+        names = {lb["name"] for lb in (pg.analysis or {}).get("labels", [])}
+        for level, other in kept:
+            jac = len(names & other) / max(len(names | other), 1)
+            if (level == pg.level or not level or not pg.level) and jac >= 0.7:
+                pg.include = False
+                pg.scale_note = (pg.scale_note + "; " if pg.scale_note else "") + "same rooms as an earlier sheet"
+                break
+        else:
+            kept.append((pg.level, names))
 
 
 @app.delete("/api/drawings/{did}")
@@ -295,8 +316,8 @@ def calibrate(page_id: str, body: CalibrateIn, db: Session = Depends(get_db)):
     # rooms built from label sizes keep their real size: rebuild their rectangles at the new scale
     for r in pg.rooms:
         if r.area_source == "label" and r.label_dims_mm and r.label_pos:
-            w, h = r.label_dims_mm[0] / pg.mm_per_unit, r.label_dims_mm[1] / pg.mm_per_unit
-            r.polygon = regions.rect_polygon(r.label_pos[0], r.label_pos[1], w, h)
+            r.polygon = detect.label_rect({"dims_mm": r.label_dims_mm, "pos": r.label_pos,
+                                           "dir": r.label_dir}, pg.mm_per_unit)
             r.poly_area_units, r.poly_perimeter_units = regions.polygon_area(r.polygon), regions.polygon_perimeter(r.polygon)
     return page_json(pg, with_rooms=True, settings=merged_settings(pg.drawing.project.settings))
 
@@ -321,6 +342,28 @@ def detect_page(page_id: str, body: DetectIn, db: Session = Depends(get_db)):
     db.flush()
     db.refresh(pg)
     return {"info": info, "page": page_json(pg, with_rooms=True, settings=s)}
+
+
+@app.post("/api/projects/{pid}/detect-all")
+def detect_all(pid: str, body: DetectIn, db: Session = Depends(get_db)):
+    """Detect rooms on every sheet that is in the BOQ. Runs twice so sheets without their own scale can
+    borrow it from a sibling measured in the first pass. Reviewed and manual rooms are kept."""
+    p = _get(db, Project, pid)
+    s = merged_settings(p.settings)
+    key = _vision_key(db)
+    pages = [pg for d in p.drawings for pg in d.pages if pg.include]
+    results = {}
+    for _ in range(2):
+        for pg in pages:
+            if _ == 1 and pg.mm_per_unit and pg.id in results:
+                continue
+            try:
+                results[pg.id] = detect.detect_rooms(db, DATA_DIR, pg, s, key, body.use_vision and bool(key))
+            except Exception as e:  # one bad sheet must not stop the set
+                results[pg.id] = {"error": str(e)}
+            db.flush()
+    rooms = sum(len(pg.rooms) for pg in pages)
+    return {"pages": len(pages), "rooms": rooms, "results": results, "project": project_json(p, full=True)}
 
 
 class FillIn(BaseModel):

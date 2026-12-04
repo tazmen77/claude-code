@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from . import regions, vision
 from .db import Page, Room
-from .ingest import SCALE_RE, PT_TO_MM, parse_dims
+from .ingest import PT_TO_MM, SCALE_RE, parse_dims
 from .rules import classify
 
 
@@ -32,8 +32,38 @@ def get_mask(data_dir: Path, page: Page) -> regions.MaskSet:
     return _MASKS[key]
 
 
+def _sibling_scale(page: Page) -> float | None:
+    prio = {"calibrated": 0, "labels": 1, "text": 2}
+    sibs = [p for p in page.drawing.pages if p.id != page.id and p.mm_per_unit and p.scale_source in prio and
+            abs(p.width - page.width) < 1 and abs(p.height - page.height) < 1]
+    if not sibs:
+        return None
+    return min(sibs, key=lambda p: prio[p.scale_source]).mm_per_unit
+
+
 def _min_area(mm: float | None) -> float | None:
     return 0.6e6 / (mm * mm) if mm else None  # rooms smaller than 0.6 m2 are fill artefacts
+
+
+STD_SCALES = (20, 25, 50, 75, 100, 125, 150, 200, 250, 300, 400, 500)
+
+
+def label_rect(lb: dict, mm: float) -> list[list[float]]:
+    """Rectangle of the label's size centred on the label. The first dimension runs along the text."""
+    a, b = lb["dims_mm"][0] / mm, lb["dims_mm"][1] / mm
+    dx, dy = (lb.get("dir") or [1, 0])
+    vertical = abs(dy) > abs(dx)
+    w, h = (b, a) if vertical else (a, b)
+    return regions.rect_polygon(lb["pos"][0], lb["pos"][1], w, h)
+
+
+def snap_scale(mm_per_pt: float) -> tuple[float, int | None]:
+    """Snap an inferred mm-per-point to a standard 1:N when within 3%."""
+    n = mm_per_pt / PT_TO_MM
+    for s in STD_SCALES:
+        if abs(n - s) / s < 0.04:
+            return PT_TO_MM * s, s
+    return mm_per_pt, None
 
 
 def infer_scale_from_labels(found: list[tuple[dict, regions.Region]]) -> tuple[float | None, int]:
@@ -49,14 +79,14 @@ def infer_scale_from_labels(found: list[tuple[dict, regions.Region]]) -> tuple[f
         if sides[0] <= 0:
             continue
         r1, r2 = d[0] / sides[0], d[1] / sides[1]
-        if abs(r1 - r2) / max(r1, r2) > 0.12:  # not rectangular enough / wrong region
+        if abs(r1 - r2) / max(r1, r2) > 0.06:  # not rectangular enough / wrong region
             continue
         ratios.append((r1 + r2) / 2)
     if not ratios:
         return None, 0
     med = statistics.median(ratios)
-    agree = [r for r in ratios if abs(r - med) / med < 0.08]
-    if len(ratios) >= 2 and len(agree) < 2:
+    agree = [r for r in ratios if abs(r - med) / med < 0.05]
+    if len(agree) < 2:
         return None, 0
     return statistics.median(agree), len(agree)
 
@@ -115,11 +145,14 @@ def detect_rooms(db: Session, data_dir: Path, page: Page, settings: dict, vision
     mask = get_mask(data_dir, page)
 
     # keep manual / reviewed rooms; replace previous automatic ones
-    keep = [r for r in page.rooms if r.source == "manual" or r.reviewed]
-    for r in list(page.rooms):
+    db.flush()
+    current = db.query(Room).filter(Room.page_id == page.id).all()
+    keep = [r for r in current if r.source == "manual" or r.reviewed]
+    for r in current:
         if r not in keep:
             db.delete(r)
     db.flush()
+    db.expire(page, ["rooms"])
 
     mm = page.mm_per_unit
     pending = []
@@ -134,16 +167,23 @@ def detect_rooms(db: Session, data_dir: Path, page: Page, settings: dict, vision
 
     # scale inference when not calibrated
     inferred, n = infer_scale_from_labels([(lb, reg) for lb, reg in pending])
+    if inferred and a.get("units") == "pt":
+        inferred, _snapped = snap_scale(inferred)
+    # agree with the rest of the set when close: one drawing set is normally plotted at one scale
+    set_mm = _sibling_scale(page)
+    if inferred and set_mm and abs(inferred / set_mm - 1) < 0.06:
+        inferred = set_mm
     text_scale = a.get("scale_text")
     text_mm = PT_TO_MM * text_scale if (text_scale and a.get("units") == "pt") else None
     info["scale_from_labels"] = inferred
     info["scale_from_text"] = text_mm
-    if page.scale_source in ("none", "text", "labels"):
+    if page.scale_source in ("none", "text", "labels", "set"):
         new_mm, src, note = None, "none", ""
         if inferred and text_mm and abs(inferred - text_mm) / text_mm < 0.06:
             new_mm, src, note = text_mm, "text", f"1:{text_scale} (confirmed by {n} room labels)"
         elif inferred:
-            new_mm, src, note = inferred, "labels", f"from {n} room label sizes"
+            ratio_txt = f"1:{round(inferred / PT_TO_MM)}" if a.get("units") == "pt" else f"{inferred:.3f} mm/px"
+            new_mm, src, note = inferred, "labels", f"{ratio_txt} from {n} room label sizes"
             if text_mm:
                 note += f"; sheet says 1:{text_scale} which disagrees"
         elif text_mm:
@@ -160,31 +200,59 @@ def detect_rooms(db: Session, data_dir: Path, page: Page, settings: dict, vision
                     exp = lb["dims_mm"][0] * lb["dims_mm"][1] / (mm * mm)
                     item[1] = regions.detect_region(mask, tuple(lb["pos"]), exp, _min_area(mm))
 
+    # no scale on this sheet: borrow it from a measured sibling of the same set and paper size
+    if not page.mm_per_unit:
+        prio = {"calibrated": 0, "labels": 1, "text": 2, "set": 3}
+        sibs = [p for p in page.drawing.pages if p.id != page.id and p.mm_per_unit and
+                abs(p.width - page.width) < 1 and abs(p.height - page.height) < 1 and p.sheet_type == page.sheet_type]
+        if sibs:
+            src_pg = min(sibs, key=lambda p: prio.get(p.scale_source, 9))
+            page.mm_per_unit, page.scale_source, page.scale_confirmed = src_pg.mm_per_unit, "set", False
+            page.scale_note = f"same as sheet {src_pg.index + 1} ({src_pg.scale_note})"
+            mm = page.mm_per_unit
+            for item in pending:
+                lb = item[0]
+                if lb.get("dims_mm"):
+                    exp = lb["dims_mm"][0] * lb["dims_mm"][1] / (mm * mm)
+                    item[1] = regions.detect_region(mask, tuple(lb["pos"]), exp, _min_area(mm))
+        info["scale_from_set"] = page.mm_per_unit
+
     created = 0
-    claimed: list[list[list[float]]] = [r.polygon for r in keep if r.polygon]
+    claimed: list[tuple[list[list[float]], Room]] = [(r.polygon, r) for r in keep if r.polygon]
     for lb, reg in pending:
         cat, _ = classify(lb["name"], rules)
         poly, area_u, per_u, src = [], 0.0, 0.0, "polygon"
-        if reg is not None and any(regions.point_in_polygon(tuple(lb["pos"]), p) for p in claimed):
-            # two labels in the same filled region (e.g. 'BATH' + 'WC' text): keep the first
+        owner = next((r for p, r in claimed if regions.point_in_polygon(tuple(lb["pos"]), p)), None)
+        if owner is not None and not lb.get("dims_mm"):
+            # second name inside an already measured open-plan space ('KITCHEN & DINING' + 'LIVING HALL')
+            if lb["name"] not in owner.name and owner.source != "manual" and not owner.reviewed:
+                owner.name = f"{owner.name} / {lb['name']}"
+            continue
+        if reg is not None and owner is not None:
             reg = None
-        if reg is not None:
+        mismatch = False
+        if reg is not None and lb.get("dims_mm") and mm:
+            exp_u = lb["dims_mm"][0] * lb["dims_mm"][1] / (mm * mm)
+            mismatch = abs(reg.area_units / exp_u - 1) > 0.10
+        if reg is not None and not mismatch:
             poly, area_u, per_u = reg.polygon, reg.area_units, reg.perimeter_units
-            claimed.append(poly)
         elif lb.get("dims_mm") and mm:
-            w, h = lb["dims_mm"][0] / mm, lb["dims_mm"][1] / mm
-            poly = regions.rect_polygon(lb["pos"][0], lb["pos"][1], w, h)
+            # the designer's size on the label is authoritative when the outline can't be confirmed
+            poly = label_rect(lb, mm)
             area_u, per_u = regions.polygon_area(poly), regions.polygon_perimeter(poly)
             src = "label"
         elif lb.get("dims_mm"):
             src = "label"
         room = Room(page_id=page.id, name=lb["name"], category=cat, polygon=poly, label_pos=lb["pos"],
-                    label_dims_mm=lb.get("dims_mm"), poly_area_units=area_u, poly_perimeter_units=per_u,
+                    label_dims_mm=lb.get("dims_mm"), label_dir=lb.get("dir"), poly_area_units=area_u, poly_perimeter_units=per_u,
                     area_source=src, manual_area_m2=lb.get("area_m2") if (reg is None and not lb.get("dims_mm")) else None,
                     source="vision" if info["vision"] else "auto", confidence=_confidence(lb, reg, mm))
         db.add(room)
+        if poly and src == "polygon":
+            claimed.append((poly, room))
         created += 1
     db.flush()
+    db.expire(page, ["rooms"])
     info["created"] = created
     info["kept"] = len(keep)
     return info
