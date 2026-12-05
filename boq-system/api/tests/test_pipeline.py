@@ -38,7 +38,7 @@ def test_classify(name, cat):
     assert classify(name, DEFAULT_RULES)[0] == cat
 
 
-def _project_with_plan(**kw):
+def _project_with_plan(**kw) -> tuple:
     p = client.post("/api/projects", json={"name": "Villa Test", "client": "ACME"}).json()
     path = Path(TMP) / "plan.pdf"
     expect = make_plan(path, **kw)
@@ -178,3 +178,56 @@ def test_sheet_classification_and_dedupe():
     assert classify_sheet([L("FRONT ELEVATION")], 0)[0] == "other"
     assert classify_sheet([L("FRONT BOUNDARY WALL PLAN")], 2)[0] == "other"
     assert classify_sheet([L("ROOF DECK PLAN")], 3)[1] == "Roof Deck"
+
+
+def test_finish_schedule_tags_and_coded_boq():
+    p, page, _ = _project_with_plan(finishes=True)
+    proj = client.get(f"/api/projects/{p['id']}").json()
+    sched = proj["finishes"]
+    assert {"F-2", "F-3", "W-1", "W-2", "W-3", "C-1", "C-2", "SK-1", "SK-2"} <= set(sched)
+    assert sched["W-1"]["treatment"] == "paint" and sched["W-2"]["treatment"] == "tile"
+    assert sched["W-3"]["treatment"] == "mixed" and sched["F-3"]["kind"] == "floor"
+    client.post(f"/api/pages/{page['id']}/detect", json={})
+    rooms = {r["name"]: r for r in client.get(f"/api/pages/{page['id']}").json()["rooms"]}
+    assert rooms["BEDROOM"]["finishes"] == {"floor": "F-2", "wall": "W-1", "ceiling": "C-1", "skirting": "SK-1"}
+    assert rooms["BATH"]["finishes"] == {"floor": "F-3", "wall": "W-2", "ceiling": "C-2"}
+    assert rooms["KITCHEN"]["finishes"]["wall"] == "W-3"
+    assert rooms["CORRIDOR"]["finishes"] == {}  # lone window tag 'W-3' ignored
+    client.patch(f"/api/projects/{p['id']}", json={"settings": {"ceiling_height_m": 3.0}})
+    boq = client.get(f"/api/projects/{p['id']}/boq").json()
+    items = {i["key"]: i for i in boq["items"]}
+    assert items["FL:F-2"]["qty"] == pytest.approx(rooms["BEDROOM"]["qty"]["area_m2"] + rooms["KITCHEN"]["qty"]["area_m2"], rel=1e-3)
+    assert "PORCELAIN" in items["FL:F-2"]["description"] and items["FL:F-2"]["finish_code"] == "F-2"
+    assert {"WT:W-2", "WP:W-1", "WT:W-3", "WP:W-3", "CL:C-1", "CL:C-2", "SK:SK-1", "SK:SK-2"} <= set(items)
+    assert items["SK:SK-1"]["unit"] == "m"
+    # kitchen W-3: 0.6 m tiled band over the perimeter, the rest of the wall painted
+    k = rooms["KITCHEN"]["qty"]
+    assert items["WT:W-3"]["qty"] == pytest.approx(k["perimeter_m"] * 0.6, rel=1e-3)
+    # bath has no SK code -> no skirting; corridor keeps generic items
+    assert "F.4.1" in items and all(r["name"] != "BATH" for i in boq["items"] if i["unit"] == "m" for r in i["rooms"])
+    assert any(i["code"] == "room_no_finish" for i in boq["issues"])
+    # rates are keyed by item key and survive renumbering
+    client.patch(f"/api/projects/{p['id']}/items", json={"items": {"FL:F-2": {"rate": 80}}})
+    boq = client.get(f"/api/projects/{p['id']}/boq?lang=ar").json()
+    it = next(i for i in boq["items"] if i["key"] == "FL:F-2")
+    assert it["rate"] == 80 and it["code"].startswith("F.1.")
+    # manual override wins over tags on re-detect
+    client.patch(f"/api/rooms/{rooms['BEDROOM']['id']}", json={"finishes": {"floor": "F-3"}, "reviewed": True})
+    client.post(f"/api/pages/{page['id']}/detect", json={})
+    bed = next(r for r in client.get(f"/api/pages/{page['id']}").json()["rooms"] if r["name"] == "BEDROOM")
+    assert bed["finishes"]["floor"] == "F-3" and bed["finishes_source"] == "manual"
+    for lang in ("en", "ar"):
+        assert client.get(f"/api/projects/{p['id']}/export.xlsx?lang={lang}").status_code == 200
+        assert client.get(f"/api/projects/{p['id']}/export.pdf?lang={lang}").content[:4] == b"%PDF"
+
+
+def test_window_schedule_is_not_a_finish_schedule():
+    from app.finishes import parse_schedule
+    L = lambda t, x, y: {"text": t, "bbox": [x, y, x + 6 * len(t), y + 6], "dir": (1.0, 0.0), "size": 6.6}  # noqa
+    rows = [L(f"W - {i}", 80, 100 + i * 10) for i in range(1, 6)] + \
+           [L("TINTED/CLEAR WINDOW ALUMINIUM FRAME", 110, 100 + i * 10) for i in range(1, 6)]
+    assert parse_schedule(rows) == []
+    rows = [L("F - 1", 80, 100), L("APPROVED PORCELAIN FLOOR TILES", 110, 100),
+            L("W - 1", 80, 110), L("CEMENT RENDER AND EMULSION PAINT", 110, 110),
+            L("C - 1", 80, 120), L("GYPSUM BOARD CEILING WITH PAINT", 110, 120)]
+    assert [e["code"] for e in parse_schedule(rows)] == ["F-1", "W-1", "C-1"]

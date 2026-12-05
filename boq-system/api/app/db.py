@@ -45,6 +45,8 @@ class Project(Base):
     location: Mapped[str] = mapped_column(String(200), default="")
     currency: Mapped[str] = mapped_column(String(8), default="AED")
     settings: Mapped[dict] = mapped_column(JSON, default=dict)
+    # schedule of finishes read from the drawings / edited by the user: {code: {kind, description, treatment}}
+    finishes: Mapped[dict] = mapped_column(JSON, default=dict)
     # per BOQ item overrides: {code: {"rate": float|None, "wastage": float|None, "description_en":..}}
     items: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
@@ -110,6 +112,9 @@ class Room(Base):
     height_m: Mapped[float | None] = mapped_column(Float, nullable=True)
     doors: Mapped[int | None] = mapped_column(Integer, nullable=True)
     deduction_m2: Mapped[float] = mapped_column(Float, default=0.0)
+    # finish codes for this room {floor, wall, ceiling, skirting} (from tags on the plan or set by hand)
+    finishes: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    finishes_source: Mapped[str] = mapped_column(String(16), default="")  # tag | manual | ""
     source: Mapped[str] = mapped_column(String(16), default="auto")  # auto|vision|manual
     confidence: Mapped[float] = mapped_column(Float, default=0.5)
     reviewed: Mapped[bool] = mapped_column(Boolean, default=False)

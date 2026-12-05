@@ -9,6 +9,7 @@ from pathlib import Path
 import pymupdf
 from PIL import Image
 
+from .finishes import find_tags, parse_schedule
 from .rules import all_room_keywords
 
 MAX_RENDER_PX = 6000      # long side of the analysis/viewer raster
@@ -301,6 +302,8 @@ def ingest_pdf(path: Path, data_dir: Path, page_ids: list[str], rules: dict) -> 
                 "img_h": pix.height,
                 "scale_text": scale_n,
                 "labels": labels,
+                "finish_schedule": parse_schedule(lines) if has_text else [],
+                "finish_tags": find_tags(lines) if has_text else [],
                 "words": [[round(w[0], 2), round(w[1], 2), round(w[2], 2), round(w[3], 2)] for w in words],
                 "units": "pt",
             },

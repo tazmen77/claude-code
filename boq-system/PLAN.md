@@ -29,7 +29,9 @@ Upload construction drawings → measure areas (wet/dry), read legends, count/me
 | 2709 Structural | Classified structural; excluded from finishes (gross quantities later). |
 | STAMPED | Same building as 2709, outlined text, A3. Needs Claude vision for labels (API key in Settings). Tap-to-measure works but over-measures on A3 double-line walls (cavities ~3 pt); prefer the vector set when both exist. |
 
-Next: read the finish-tag codes (`F-2`, `W-1`, `C-1`, `SK-1`) and the finishes legend so each room gets its specified finish, and validate VF areas against its "Net Area Plan" sheets.
+Finish codes (done): 2709's schedule (23 codes: F, W, C, SK, EFF, EW, R) is read from sheet 1 and every room with a tag box gets its codes (43 rooms); the BOQ prices per code. VF240044 has no finish schedule (its `W-n` are windows) and stays on the generic wet/dry items.
+
+Next: validate VF areas against its "Net Area Plan" sheets; external finishes (EFF / EW) and roof (R) quantities.
 
 ## Phases
 1. Areas: upload, viewer, scale calibration, rooms, wet/dry, walls/skirting/ceilings, review overlay, POMI export (xlsx + pdf).

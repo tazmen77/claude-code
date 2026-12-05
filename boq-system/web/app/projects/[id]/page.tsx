@@ -281,6 +281,7 @@ export default function Workspace() {
             <RoomDetail
               room={selected}
               settings={project.settings}
+              schedule={project.finishes ?? {}}
               onPatch={(b) => patchRoom(selected.id, b)}
               onDelete={() => deleteRoom(selected.id)}
               onBack={() => setSelectedId(null)}
@@ -288,7 +289,23 @@ export default function Workspace() {
           ) : (
             <RoomsList page={page} rooms={rooms} selectedId={selectedId} onSelect={setSelectedId} />
           ))}
-        {tab === "rules" && <RulesPanel settings={project.settings} onChange={changeSettings} />}
+        {tab === "rules" && (
+          <RulesPanel
+            settings={project.settings}
+            onChange={changeSettings}
+            schedule={project.finishes ?? {}}
+            onSchedule={async (fin) => {
+              setProject({ ...project, finishes: fin });
+              try {
+                setProject(await api.patchProject(id, { finishes: fin }));
+                if (pageId) setPage(await api.page(pageId));
+                touch();
+              } catch (e) {
+                err(e);
+              }
+            }}
+          />
+        )}
         {tab === "boq" && (
           <BoqPanel
             projectId={id}

@@ -12,7 +12,7 @@ T = {
         "date": "Date", "currency": "Currency", "draft": "DRAFT — open items must be confirmed before final estimate",
         "final": "Issued for estimate", "room": "Room", "level": "Level / Sheet", "category": "Type",
         "area": "Floor m²", "perimeter": "Perimeter m", "height": "Height m", "doors": "Doors", "source": "Source",
-        "wall_tile": "Wall tiles m²", "wall_paint": "Paint m²", "skirting": "Skirting m", "ceiling": "Ceiling m²",
+        "wall_tile": "Wall tiles m²", "wall_paint": "Paint m²", "skirting": "Skirting m", "ceiling": "Ceiling m²", "finish_codes": "Finishes",
         "wet": "Wet", "kitchen": "Kitchen", "dry": "Dry", "external": "External", "excluded": "Excluded",
         "sections": {
             "F.1": "Floor finishes", "F.2": "Waterproofing", "F.3": "Wall finishes", "F.4": "Skirting",
@@ -45,7 +45,13 @@ T = {
             "room_no_area": "{n} room(s) without a measurable area",
             "rooms_unreviewed": "{n} room(s) not yet reviewed",
             "no_rooms": "No rooms measured yet",
+            "finish_code_unknown": "Finish codes used on the plans but missing from the schedule of finishes: {codes}",
+            "room_no_finish": "{n} room(s) have no finish codes — generic finish items used for them",
         },
+        "code_missing": "(description not in the schedule of finishes)",
+        "code_kind": {"FL": "Floor finish", "WT": "Wall tiling", "WP": "Wall finish", "SK": "Skirting",
+                      "CL": "Ceiling finish", "WT_band": "Wall tiling above counter, {h} m band",
+                      "WP_rest": "Wall finish to remaining wall area"},
         "assume": {
             "door": "Door openings: {n} per room unless edited, {w} m × {h} m each (deducted from walls/skirting)",
             "void": "Voids not exceeding {v} m² are not deducted (POMI convention)",
@@ -53,6 +59,8 @@ T = {
             "wet_tile": "Wet-area wall tiles to {h}",
             "full": "full height",
             "upturn": "Waterproofing upturn {u} m",
+            "band": "Wall finishes with tiles above the counter: tiled band {h} m high over the room perimeter, "
+                    "rest of the wall painted (adjust in Rules)",
         },
     },
     "ar": {
@@ -66,7 +74,7 @@ T = {
         "date": "التاريخ", "currency": "العملة", "draft": "مسودة — يجب تأكيد البنود المفتوحة قبل التسعير النهائي",
         "final": "صادر للتسعير", "room": "الغرفة", "level": "الدور / اللوحة", "category": "النوع",
         "area": "الأرضية م²", "perimeter": "المحيط م", "height": "الارتفاع م", "doors": "الأبواب", "source": "المصدر",
-        "wall_tile": "بلاط الجدران م²", "wall_paint": "الدهان م²", "skirting": "الوزرة م", "ceiling": "السقف م²",
+        "wall_tile": "بلاط الجدران م²", "wall_paint": "الدهان م²", "skirting": "الوزرة م", "ceiling": "السقف م²", "finish_codes": "التشطيبات",
         "wet": "رطب", "kitchen": "مطبخ", "dry": "جاف", "external": "خارجي", "excluded": "مستبعد",
         "sections": {
             "F.1": "تشطيبات الأرضيات", "F.2": "العزل المائي", "F.3": "تشطيبات الجدران", "F.4": "الوزرة",
@@ -98,7 +106,13 @@ T = {
             "room_no_area": "{n} غرفة بدون مساحة قابلة للقياس",
             "rooms_unreviewed": "{n} غرفة لم تتم مراجعتها",
             "no_rooms": "لم يتم قياس أي غرف بعد",
+            "finish_code_unknown": "رموز تشطيب مستخدمة في المخططات وغير موجودة في جدول التشطيبات: {codes}",
+            "room_no_finish": "{n} غرفة بدون رموز تشطيب — استُخدمت البنود العامة لها",
         },
+        "code_missing": "(الوصف غير موجود في جدول التشطيبات)",
+        "code_kind": {"FL": "تشطيب أرضيات", "WT": "تبليط جدران", "WP": "تشطيب جدران", "SK": "وزرة",
+                      "CL": "تشطيب أسقف", "WT_band": "تبليط جدران فوق الكاونتر بشريط {h} م",
+                      "WP_rest": "تشطيب باقي مساحة الجدران"},
         "assume": {
             "door": "فتحات الأبواب: {n} لكل غرفة ما لم يُعدّل، {w} م × {h} م (تُخصم من الجدران والوزرة)",
             "void": "لا تُخصم الفتحات التي لا تتجاوز {v} م² (حسب POMI)",
@@ -106,6 +120,7 @@ T = {
             "wet_tile": "بلاط جدران المناطق الرطبة حتى {h}",
             "full": "كامل الارتفاع",
             "upturn": "رفع العزل المائي {u} م",
+            "band": "تشطيبات الجدران مع بلاط فوق الكاونتر: شريط بلاط بارتفاع {h} م على محيط الغرفة والباقي دهان (قابل للتعديل)",
         },
     },
 }

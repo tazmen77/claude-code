@@ -10,7 +10,7 @@ def mm(v: float) -> float:
     return v * PT_PER_MM_AT_100
 
 
-def make_plan(path: Path, with_scale_text: bool = True, door_gap: bool = True) -> dict:
+def make_plan(path: Path, with_scale_text: bool = True, door_gap: bool = True, finishes: bool = False) -> dict:
     """A 3-room plan: BEDROOM 4000x3600, BATH 1800x2000, KITCHEN 3000x3600 + corridor.
 
     Walls are 200 mm thick double lines with poché fill, the bath has a floor-tile hatch, and doors
@@ -81,6 +81,35 @@ def make_plan(path: Path, with_scale_text: bool = True, door_gap: bool = True) -
     page.insert_text((900, 790), "GROUND FLOOR PLAN", fontsize=12)
     if with_scale_text:
         page.insert_text((900, 805), "SCALE 1:100 @ A3", fontsize=8)
+    if finishes:
+        # tag boxes under the room names (two rows: floor+wall / ceiling+skirting)
+        def tag(x, y, row1, row2):
+            page.insert_text((ox + mm(x), oy + mm(y)), row1, fontsize=5)
+            page.insert_text((ox + mm(x), oy + mm(y) + 6), row2, fontsize=5)
+        tag(1500, 2600, "F-2 W-1", "C-1 SK-1")      # bedroom
+        tag(4700, 1800, "F-3 W-2", "C-2 --")        # bath
+        tag(7200, 2500, "F-2 W-3", "C-1 SK-2")      # kitchen
+        # a window tag in the corridor: must not be read as a wall finish
+        page.insert_text((ox + mm(3000), oy + mm(5600)), "W-3", fontsize=6)
+        sched = doc.new_page(width=1190, height=842)
+        y = 80
+        sched.insert_text((80, 50), "SCHEDULE OF FINISHES", fontsize=10)
+        for head, rows in (("INTERNAL FLOOR FINISH", [("F - 2", "APPROVED PORCELAIN FLOOR TILES 600X600MM"),
+                                                       ("F - 3", "APPROVED NON SLIP CERAMIC TILES")]),
+                           ("INTERNAL WALL FINISH", [("W - 1", "15mm CEMENT RENDER AND TWO COATS EMULSION PAINT"),
+                                                      ("W - 2", "APPROVED GLAZED CERAMIC WALL TILES ON RENDER BASE"),
+                                                      ("W - 3", "PAINT FINISH. ABOVE COUNTER TO BE IN GLAZED CERAMIC TILES")]),
+                           ("CEILING FINISHES", [("C - 1", "12mm GYPSUM BOARD WITH PAINT FINISH"),
+                                                  ("C - 2", "12mm MOISTURE RESISTANT GYPSUM BOARD")]),
+                           ("SKIRTING FINISHES", [("SK - 1", "100mm HT TIMBER SKIRTING"),
+                                                   ("SK - 2", "100mm HT CUT TILES SAME AS FLOOR")])):
+            sched.insert_text((80, y), head, fontsize=7)
+            y += 10
+            for c, d in rows:
+                sched.insert_text((84, y), c, fontsize=6.6)
+                sched.insert_text((110, y), d, fontsize=6.6)
+                y += 9
+            y += 4
     doc.save(path)
     return {"bedroom": (4.0 * 3.6), "bath": 1.8 * 2.0, "kitchen": 2.8 * 3.6}
 

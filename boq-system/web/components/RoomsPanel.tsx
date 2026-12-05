@@ -2,7 +2,7 @@
 
 import { Check, ChevronLeft, ChevronRight, CircleAlert, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import type { Category, PageInfo, Room, Settings } from "@/lib/api";
+import type { Category, FinishEntry, PageInfo, Room, Settings } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { Badge, Button, CatChip, cx, Field, Input, NumberInput, Select } from "./ui";
 
@@ -20,15 +20,73 @@ function Metric({ label, value, unit, muted }: { label: string; value: string; u
   );
 }
 
+function FinishPickers({
+  room,
+  schedule,
+  onPatch,
+}: {
+  room: Room;
+  schedule: Record<string, FinishEntry>;
+  onPatch: (b: Record<string, unknown>) => void;
+}) {
+  const { t } = useI18n();
+  const external = room.category === "external";
+  const kinds = ["floor", "wall", "ceiling", "skirting"] as const;
+  const codes = Object.entries(schedule);
+  return (
+    <div>
+      <div className="mb-1.5 flex items-center justify-between">
+        <span className="text-[12.5px] font-medium text-ink-2">{t.finishes}</span>
+        {room.finishes_source && (
+          <Badge tone={room.finishes_source === "tag" ? "brand" : "gold"}>
+            {room.finishes_source === "tag" ? t.fromTag : t.setByHand}
+          </Badge>
+        )}
+      </div>
+      <div className="space-y-2 rounded-lg border border-line p-2.5">
+        {kinds.map((k) => {
+          const val = room.finishes?.[k] ?? "";
+          const opts = codes.filter(([, e]) => e.kind === k || (external && e.kind === `ext_${k}`));
+          const entry = val ? schedule[val] : undefined;
+          return (
+            <div key={k}>
+              <div className="flex items-center gap-2">
+                <span className="w-16 shrink-0 text-[12.5px] text-ink-2">{t.finishKinds[k]}</span>
+                <Select
+                  aria-label={t.finishKinds[k]}
+                  className="h-9 text-[13px]"
+                  value={val}
+                  onChange={(e) => onPatch({ finishes: { [k]: e.target.value || null } })}
+                >
+                  <option value="">{t.finishNone}</option>
+                  {val && !entry && <option value={val}>{val} · {t.notInSchedule}</option>}
+                  {opts.map(([code, e]) => (
+                    <option key={code} value={code}>
+                      {code} · {e.description.slice(0, 48)}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              {entry && <p className="mt-1 ps-[4.5rem] text-[11.5px] leading-snug text-ink-3 line-clamp-2">{entry.description}</p>}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export function RoomDetail({
   room,
   settings,
+  schedule,
   onPatch,
   onDelete,
   onBack,
 }: {
   room: Room;
   settings: Settings;
+  schedule: Record<string, FinishEntry>;
   onPatch: (b: Record<string, unknown>) => void;
   onDelete: () => void;
   onBack: () => void;
@@ -117,6 +175,8 @@ export function RoomDetail({
           <NumberInput value={room.deduction_m2 || null} onCommit={(v) => onPatch({ deduction_m2: v ?? 0 })} />
         </Field>
       </div>
+
+      <FinishPickers room={room} schedule={schedule} onPatch={onPatch} />
 
       <div>
         <div className="mb-1.5 text-[12.5px] font-medium text-ink-2">{t.quantities}</div>
@@ -240,6 +300,11 @@ export function RoomsList({
                 <span className="block truncate text-[13.5px] font-medium">{r.name || "—"}</span>
                 <span className="block text-[12px] text-ink-3">
                   {t.cat[r.category]} · {t.src[r.qty.source] ?? r.qty.source}
+                  {Object.keys(r.finishes ?? {}).length > 0 && (
+                    <span className="num ms-1.5 text-gold-ink">
+                      {["floor", "wall", "ceiling", "skirting"].map((k) => r.finishes[k as keyof typeof r.finishes]).filter(Boolean).join(" ")}
+                    </span>
+                  )}
                 </span>
               </span>
               <span className="num text-end text-[13px] font-semibold">

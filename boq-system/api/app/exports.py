@@ -25,6 +25,11 @@ def _cat(tr: dict, c: str) -> str:
     return tr.get(c, c)
 
 
+def _codes(room: dict) -> str:
+    f = room.get("finishes") or {}
+    return " ".join(f[k] for k in ("floor", "wall", "ceiling", "skirting") if f.get(k))
+
+
 # ----------------------------------------------------------------------------- Excel
 def build_xlsx(project, boq: dict) -> bytes:
     lang = boq["lang"]
@@ -142,9 +147,9 @@ def build_xlsx(project, boq: dict) -> bytes:
     # --- Room schedule
     rs = wb.create_sheet(tr["room_schedule"])
     r2 = header_block(rs, tr["room_schedule"], 12)
-    rcols = [tr["room"], tr["level"], tr["category"], tr["area"], tr["perimeter"], tr["height"], tr["doors"],
-             tr["wall_tile"], tr["wall_paint"], tr["skirting"], tr["ceiling"], tr["source"]]
-    rw = [22, 22, 10, 11, 12, 10, 8, 13, 11, 11, 11, 10]
+    rcols = [tr["room"], tr["level"], tr["category"], tr["finish_codes"], tr["area"], tr["perimeter"], tr["height"],
+             tr["doors"], tr["wall_tile"], tr["wall_paint"], tr["skirting"], tr["ceiling"], tr["source"]]
+    rw = [22, 22, 10, 20, 11, 12, 10, 8, 13, 11, 11, 11, 10]
     for i, (h, w) in enumerate(zip(rcols, rw), start=1):
         c = rs.cell(row=r2, column=i, value=h)
         c.font, c.fill, c.border = hfont, head_fill, border
@@ -153,7 +158,7 @@ def build_xlsx(project, boq: dict) -> bytes:
     rs.freeze_panes = rs.cell(row=r2 + 1, column=1)
     rr = r2 + 1
     for room in boq["rooms"]:
-        vals = [room["name"], room["level"], _cat(tr, room["category"]), room["area_m2"], room["perimeter_m"],
+        vals = [room["name"], room["level"], _cat(tr, room["category"]), _codes(room), room["area_m2"], room["perimeter_m"],
                 room["height_m"], room["doors"], room["wall_tile_m2"], room["wall_paint_m2"], room["skirting_m"],
                 room["ceiling_m2"], room["area_source"]]
         for i, v in enumerate(vals, start=1):
@@ -359,18 +364,18 @@ def build_pdf(project, boq: dict) -> bytes:
 
     # Room schedule annex
     story += [Spacer(1, 6 * mm), P(tr["room_schedule"], st_h2, 250 * mm), Spacer(1, 2 * mm)]
-    rhead = [tr["room"], tr["level"], tr["category"], tr["area"], tr["perimeter"], tr["height"], tr["doors"],
-             tr["wall_tile"], tr["wall_paint"], tr["skirting"], tr["ceiling"]]
-    rwidths = [40 * mm, 46 * mm, 18 * mm] + [19.5 * mm] * 8
+    rhead = [tr["room"], tr["level"], tr["category"], tr["finish_codes"], tr["area"], tr["perimeter"], tr["height"],
+             tr["doors"], tr["wall_tile"], tr["wall_paint"], tr["skirting"], tr["ceiling"]]
+    rwidths = [36 * mm, 38 * mm, 15 * mm, 26 * mm] + [17.6 * mm] * 8
     rrows = [[P(h, st_head, w) for h, w in zip(rhead, rwidths)]]
     for r in boq["rooms"]:
         rrows.append([P(r["name"], st_cell, rwidths[0]), P(r["level"], st_cell, rwidths[1]),
-                      S(_cat(tr, r["category"])), _fmt(r["area_m2"]), _fmt(r["perimeter_m"]),
+                      S(_cat(tr, r["category"])), _codes(r), _fmt(r["area_m2"]), _fmt(r["perimeter_m"]),
                       _fmt(r["height_m"]), str(r["doors"]), _fmt(r["wall_tile_m2"]), _fmt(r["wall_paint_m2"]),
                       _fmt(r["skirting_m"]), _fmt(r["ceiling_m2"])])
     rstyles = [("BACKGROUND", (0, 0), (-1, 0), blue), ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#C9CFDA")),
                ("FONTNAME", (0, 0), (-1, -1), "Plex"), ("FONTSIZE", (0, 0), (-1, -1), 7.5),
-               ("ALIGN", (3, 1), (-1, -1), "RIGHT"), ("VALIGN", (0, 0), (-1, -1), "TOP")]
+               ("ALIGN", (4, 1), (-1, -1), "RIGHT"), ("VALIGN", (0, 0), (-1, -1), "TOP")]
     if rtl:
         rrows = [list(reversed(r)) for r in rrows]
         rwidths = list(reversed(rwidths))

@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from . import regions, vision
 from .db import Page, Room
 from .ingest import PT_TO_MM, SCALE_RE, parse_dims
+from .finishes import assign_room_tags
 from .rules import classify
 
 
@@ -253,9 +254,27 @@ def detect_rooms(db: Session, data_dir: Path, page: Page, settings: dict, vision
         created += 1
     db.flush()
     db.expire(page, ["rooms"])
+    info["finish_tags"] = apply_finish_tags(page)
     info["created"] = created
     info["kept"] = len(keep)
     return info
+
+
+def apply_finish_tags(page: Page) -> int:
+    """Attach the finish codes written next to each room name (F-2 / W-1 / C-1 / SK-1). Codes the user set
+    by hand are kept. Returns the number of rooms that received codes."""
+    tags = (page.analysis or {}).get("finish_tags", [])
+    if not tags:
+        return 0
+    n = 0
+    for r in page.rooms:
+        if r.finishes_source == "manual" or not r.label_pos:
+            continue
+        f = assign_room_tags(tags, r.label_pos, r.polygon, regions.point_in_polygon)
+        if f:
+            r.finishes, r.finishes_source = f, "tag"
+            n += 1
+    return n
 
 
 def fill_at(data_dir: Path, page: Page, x: float, y: float) -> regions.Region | None:

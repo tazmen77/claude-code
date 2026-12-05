@@ -1,10 +1,104 @@
 "use client";
 
-import { Plus, X } from "lucide-react";
+import { Plus, Trash2, X } from "lucide-react";
 import { useState } from "react";
-import type { Rules, Settings } from "@/lib/api";
+import type { FinishEntry, FinishKind, Rules, Settings } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
-import { Badge, CatChip, Field, NumberInput, Select, Switch } from "./ui";
+import { Badge, Button, CatChip, Field, IconButton, Input, NumberInput, Select, Switch } from "./ui";
+
+const KIND_ORDER: FinishKind[] = ["floor", "wall", "ceiling", "skirting", "ext_floor", "ext_wall", "roof", "other"];
+
+function ScheduleEditor({
+  schedule,
+  onChange,
+}: {
+  schedule: Record<string, FinishEntry>;
+  onChange: (s: Record<string, FinishEntry>) => void;
+}) {
+  const { t } = useI18n();
+  const [code, setCode] = useState("");
+  const [kind, setKind] = useState<FinishKind>("floor");
+  const [desc, setDesc] = useState("");
+  const set = (c: string, e: Partial<FinishEntry>) => onChange({ ...schedule, [c]: { ...schedule[c], ...e } });
+  const del = (c: string) => {
+    const next = { ...schedule };
+    delete next[c];
+    onChange(next);
+  };
+  const entries = Object.entries(schedule).sort(
+    ([a, x], [b, y]) => KIND_ORDER.indexOf(x.kind) - KIND_ORDER.indexOf(y.kind) || a.localeCompare(b, "en", { numeric: true }),
+  );
+  return (
+    <div className="space-y-3">
+      <p className="text-[12.5px] text-ink-3">{entries.length ? t.scheduleHint : t.scheduleEmpty}</p>
+      {KIND_ORDER.filter((k) => entries.some(([, e]) => e.kind === k)).map((k) => (
+        <div key={k}>
+          <div className="mb-1 text-[12px] font-semibold uppercase tracking-wide text-ink-3">{t.finishKinds[k]}</div>
+          <ul className="divide-y divide-line rounded-lg border border-line">
+            {entries
+              .filter(([, e]) => e.kind === k)
+              .map(([c, e]) => (
+                <li key={c} className="flex gap-2 p-2">
+                  <span className="num mt-1 h-6 shrink-0 rounded bg-gold-soft px-1.5 text-[12px] font-semibold leading-6 text-gold-ink">{c}</span>
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <textarea
+                      key={`${c}-${e.description}`}
+                      defaultValue={e.description}
+                      rows={2}
+                      dir="ltr"
+                      onBlur={(ev) => ev.target.value.trim() !== e.description && set(c, { description: ev.target.value.trim() })}
+                      className="w-full resize-y rounded-md border border-transparent bg-transparent px-1.5 py-1 text-[12.5px] leading-snug hover:border-line focus:border-brand focus:outline-none"
+                    />
+                    {k === "wall" && (
+                      <Select
+                        aria-label={t.treatment}
+                        className="h-8 text-[12.5px]"
+                        value={e.treatment ?? "paint"}
+                        onChange={(ev) => set(c, { treatment: ev.target.value as FinishEntry["treatment"] })}
+                      >
+                        {Object.entries(t.treatments).map(([v, l]) => (
+                          <option key={v} value={v}>
+                            {l}
+                          </option>
+                        ))}
+                      </Select>
+                    )}
+                  </div>
+                  <IconButton label={`${t.delete} ${c}`} className="h-8 w-8 shrink-0 hover:text-err" onClick={() => del(c)}>
+                    <Trash2 size={14} />
+                  </IconButton>
+                </li>
+              ))}
+          </ul>
+        </div>
+      ))}
+      <form
+        className="grid grid-cols-[5rem_1fr] gap-2 rounded-lg border border-dashed border-line-strong p-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const c = code.trim().toUpperCase().replace(/\s+/g, "");
+          if (!c) return;
+          onChange({ ...schedule, [c]: { kind, description: desc.trim(), source: "manual" } });
+          setCode("");
+          setDesc("");
+        }}
+      >
+        <Input aria-label={t.codeLabel} placeholder="F-5" value={code} onChange={(e) => setCode(e.target.value)} className="h-9 num" />
+        <Select aria-label={t.category} value={kind} onChange={(e) => setKind(e.target.value as FinishKind)} className="h-9 text-[13px]">
+          {KIND_ORDER.map((k) => (
+            <option key={k} value={k}>
+              {t.finishKinds[k]}
+            </option>
+          ))}
+        </Select>
+        <Input aria-label={t.description} placeholder={t.description} value={desc} onChange={(e) => setDesc(e.target.value)} className="col-span-2 h-9" />
+        <Button type="submit" size="sm" icon={<Plus size={15} />} className="col-span-2" disabled={!code.trim()}>
+          {t.addCode}
+        </Button>
+      </form>
+    </div>
+  );
+}
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -56,7 +150,17 @@ function KeywordEditor({ cat, words, onChange }: { cat: keyof Rules; words: stri
   );
 }
 
-export function RulesPanel({ settings, onChange }: { settings: Settings; onChange: (p: Partial<Settings>) => void }) {
+export function RulesPanel({
+  settings,
+  onChange,
+  schedule,
+  onSchedule,
+}: {
+  settings: Settings;
+  onChange: (p: Partial<Settings>) => void;
+  schedule: Record<string, FinishEntry>;
+  onSchedule: (s: Record<string, FinishEntry>) => void;
+}) {
   const { t } = useI18n();
   const s = settings;
   return (
@@ -70,6 +174,10 @@ export function RulesPanel({ settings, onChange }: { settings: Settings; onChang
         </Field>
       </Section>
 
+      <Section title={t.schedule}>
+        <ScheduleEditor schedule={schedule} onChange={onSchedule} />
+      </Section>
+
       <Section title={t.kitchenOptions}>
         <Switch checked={s.kitchen_floor_as_wet} onChange={(v) => onChange({ kitchen_floor_as_wet: v })} label={t.kitchenFloorWet} />
         <Field label={t.kitchenWall}>
@@ -80,6 +188,9 @@ export function RulesPanel({ settings, onChange }: { settings: Settings; onChang
               </option>
             ))}
           </Select>
+        </Field>
+        <Field label={t.counterBand}>
+          <NumberInput value={s.counter_tile_band_m} onCommit={(v) => onChange({ counter_tile_band_m: v ?? 0 })} />
         </Field>
         {s.kitchen_wall_finish === "tile" && (
           <Field label={t.kitchenTileHeight}>

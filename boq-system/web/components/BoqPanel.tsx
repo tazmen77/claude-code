@@ -70,9 +70,12 @@ export function BoqPanel({
                       </td>
                     </tr>
                   ),
-                  <tr key={it.code} className="border-t border-line align-top">
+                  <tr key={it.key} className="border-t border-line align-top">
                     <td className="px-2 py-2">
-                      <div className="num font-semibold text-ink-2">{it.code}</div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="num font-semibold text-ink-2">{it.code}</span>
+                        {it.finish_code && <span className="num rounded bg-gold-soft px-1 text-[11px] font-semibold text-gold-ink">{it.finish_code}</span>}
+                      </div>
                       <div className="mt-0.5 line-clamp-3 text-[12px] leading-snug text-ink-2" title={it.description}>
                         {it.description}
                       </div>
@@ -82,10 +85,10 @@ export function BoqPanel({
                       <div className="text-[11px] font-normal text-ink-3">{it.unit_label}</div>
                     </td>
                     <td className="px-1 py-1.5">
-                      <NumberInput ariaLabel={`${t.wastage} ${it.code}`} value={it.wastage} onCommit={(v) => onItem(it.code, { wastage: v })} className="h-8 px-1.5 text-[12.5px]" />
+                      <NumberInput ariaLabel={`${t.wastage} ${it.code}`} value={it.wastage} onCommit={(v) => onItem(it.key, { wastage: v })} className="h-8 px-1.5 text-[12.5px]" />
                     </td>
                     <td className="px-1 py-1.5">
-                      <NumberInput ariaLabel={`${t.rate} ${it.code}`} value={it.rate} onCommit={(v) => onItem(it.code, { rate: v })} className="h-8 px-1.5 text-[12.5px]" />
+                      <NumberInput ariaLabel={`${t.rate} ${it.code}`} value={it.rate} onCommit={(v) => onItem(it.key, { rate: v })} className="h-8 px-1.5 text-[12.5px]" />
                     </td>
                     <td className="num whitespace-nowrap px-2 py-2 text-end font-medium">{it.amount === null ? "—" : n(it.amount)}</td>
                   </tr>,

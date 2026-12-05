@@ -13,6 +13,17 @@ export interface RoomQty {
   height_m: number | null;
 }
 
+export type FinishKind = "floor" | "wall" | "ceiling" | "skirting" | "ext_floor" | "ext_wall" | "roof" | "other";
+
+export interface FinishEntry {
+  kind: FinishKind;
+  description: string;
+  treatment?: "tile" | "paint" | "mixed" | "other";
+  source?: string;
+}
+
+export type RoomFinishes = Partial<Record<"floor" | "wall" | "ceiling" | "skirting", string>>;
+
 export interface Room {
   id: string;
   page_id: string;
@@ -28,6 +39,8 @@ export interface Room {
   height_m: number | null;
   doors: number | null;
   deduction_m2: number;
+  finishes: RoomFinishes;
+  finishes_source: "tag" | "manual" | "";
   source: "auto" | "vision" | "manual";
   confidence: number;
   reviewed: boolean;
@@ -89,6 +102,7 @@ export interface Settings {
   kitchen_floor_as_wet: boolean;
   kitchen_wall_finish: "tile" | "paint" | "other";
   kitchen_wall_tile_height_m: number | null;
+  counter_tile_band_m: number;
   skirting_height_mm: number;
   waterproof_upturn_m: number;
   door_width_m: number;
@@ -115,11 +129,14 @@ export interface ProjectSummary {
 
 export interface Project extends ProjectSummary {
   settings: Settings;
+  finishes: Record<string, FinishEntry>;
   items: Record<string, { rate?: number; wastage?: number }>;
   drawings: DrawingInfo[];
 }
 
 export interface BoqItem {
+  key: string;
+  finish_code: string | null;
   code: string;
   section: string;
   section_name: string;
@@ -181,7 +198,10 @@ export const api = {
   createProject: (b: { name: string; client?: string; location?: string; currency?: string }) =>
     req<Project>("/projects", { method: "POST", body: json(b) }),
   project: (id: string) => req<Project>(`/projects/${id}`),
-  patchProject: (id: string, b: Partial<Omit<Project, "settings">> & { settings?: Partial<Settings> }) =>
+  patchProject: (
+    id: string,
+    b: Partial<Omit<Project, "settings" | "finishes">> & { settings?: Partial<Settings>; finishes?: Record<string, FinishEntry> },
+  ) =>
     req<Project>(`/projects/${id}`, { method: "PATCH", body: json(b) }),
   deleteProject: (id: string) => req(`/projects/${id}`, { method: "DELETE" }),
   upload: (id: string, files: File[]) => {

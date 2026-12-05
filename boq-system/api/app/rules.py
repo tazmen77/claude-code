@@ -28,6 +28,7 @@ DEFAULT_SETTINGS = {
     "kitchen_floor_as_wet": True,
     "kitchen_wall_finish": "tile",        # tile|paint|other
     "kitchen_wall_tile_height_m": None,   # None = full height
+    "counter_tile_band_m": 0.60,          # 'tiles above counter' wall finishes: tiled band height (rest painted)
     "skirting_height_mm": 100,
     "waterproof_upturn_m": 0.30,
     "door_width_m": 0.90,

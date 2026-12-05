@@ -49,13 +49,14 @@ def _vision_key(db: Session) -> str | None:
 
 # ----------------------------------------------------------------------------- serializers
 def room_json(r: Room, page: Page, settings: dict) -> dict:
-    q = compute_room(r, page, settings)
+    q = compute_room(r, page, settings, page.drawing.project.finishes or {})
     return {
         "id": r.id, "page_id": r.page_id, "name": r.name, "category": r.category,
         "category_locked": r.category_locked, "polygon": r.polygon, "label_pos": r.label_pos,
         "label_dims_mm": r.label_dims_mm, "area_source": r.area_source, "manual_area_m2": r.manual_area_m2,
         "manual_perimeter_m": r.manual_perimeter_m, "height_m": r.height_m, "doors": r.doors,
-        "deduction_m2": r.deduction_m2, "source": r.source, "confidence": r.confidence, "reviewed": r.reviewed,
+        "deduction_m2": r.deduction_m2, "finishes": r.finishes or {}, "finishes_source": r.finishes_source or "",
+        "source": r.source, "confidence": r.confidence, "reviewed": r.reviewed,
         "notes": r.notes,
         "qty": {"area_m2": q.area_m2, "perimeter_m": q.perimeter_m, "source": q.area_source,
                 "wall_tile_m2": q.wall_tile_m2, "wall_paint_m2": q.wall_paint_m2, "skirting_m": q.skirting_m,
@@ -87,6 +88,7 @@ def project_json(p: Project, full: bool = False) -> dict:
          "room_count": sum(len(pg.rooms) for d_ in p.drawings for pg in d_.pages)}
     if full:
         d["settings"] = merged_settings(p.settings)
+        d["finishes"] = p.finishes or {}
         d["items"] = p.items or {}
         d["drawings"] = [{"id": dr.id, "filename": dr.filename, "kind": dr.kind, "page_count": dr.page_count,
                           "pages": [page_json(pg) for pg in dr.pages]} for dr in p.drawings]
@@ -102,6 +104,7 @@ class ProjectIn(BaseModel):
 
 
 class ProjectPatch(BaseModel):
+    finishes: dict | None = None
     name: str | None = None
     client: str | None = None
     location: str | None = None
@@ -141,6 +144,19 @@ def patch_project(pid: str, body: ProjectPatch, db: Session = Depends(get_db)):
         v = getattr(body, k)
         if v is not None:
             setattr(p, k, v)
+    if body.finishes is not None:
+        from .finishes import wall_treatment
+        clean = {}
+        for code, e in body.finishes.items():
+            code = code.strip().upper()
+            if not code or not isinstance(e, dict):
+                continue
+            item = {"kind": e.get("kind", "other"), "description": str(e.get("description", "")).strip(),
+                    "source": e.get("source", "manual")}
+            if item["kind"] == "wall":
+                item["treatment"] = e.get("treatment") or wall_treatment(item["description"])
+            clean[code] = item
+        p.finishes = clean
     if body.settings is not None:
         cur = dict(p.settings or {})
         for k, v in body.settings.items():
@@ -219,10 +235,23 @@ def upload_drawings(pid: str, files: list[UploadFile] = File(...), db: Session =
                 pg.mm_per_unit, pg.scale_source = ingest.PT_TO_MM * st, "text"
                 pg.scale_note = f"1:{st} from sheet text"
         _dedupe_plan_pages(pages)
+        _merge_schedule(p, pages)
         d.page_count = len(pages)
         db.flush()
         out.append({"id": d.id, "filename": d.filename, "pages": [page_json(pg) for pg in pages]})
     return out
+
+
+def _merge_schedule(project: Project, pages: list[Page]) -> None:
+    """Add schedule-of-finishes codes found on the new sheets. Codes the user already has (possibly edited)
+    are left alone."""
+    cur = {k: dict(v) for k, v in (project.finishes or {}).items()}
+    for pg in pages:
+        for e in (pg.analysis or {}).get("finish_schedule", []):
+            if e["code"] not in cur:
+                cur[e["code"]] = {**{k: v for k, v in e.items() if k != "code"},
+                                  "source": f"{pg.drawing.filename} p.{pg.index + 1}"}
+    project.finishes = cur
 
 
 def _dedupe_plan_pages(pages: list[Page]) -> None:
@@ -392,6 +421,7 @@ class RoomIn(BaseModel):
 
 
 class RoomPatch(BaseModel):
+    finishes: dict | None = None
     name: str | None = None
     category: str | None = None
     polygon: list[list[float]] | None = None
@@ -448,6 +478,12 @@ def patch_room(room_id: str, body: RoomPatch, db: Session = Depends(get_db)):
         v = getattr(body, k)
         if v is not None:
             setattr(r, k, v)
+    if body.finishes is not None:
+        f = {k: (str(v).strip().upper() or None) if v else None for k, v in body.finishes.items()
+             if k in ("floor", "wall", "ceiling", "skirting")}
+        r.finishes = {**(r.finishes or {}), **f}
+        r.finishes = {k: v for k, v in r.finishes.items() if v}
+        r.finishes_source = "manual"
     if body.area_source in ("polygon", "label"):
         r.area_source = body.area_source
     if body.clear_manual:
