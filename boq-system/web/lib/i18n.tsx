@@ -179,6 +179,11 @@ const en = {
   counterLength: "Counter length (m)",
   counterHint: "Length of worktop run with tiles above it. The tiled band follows the counter; the rest of the wall is painted.",
   counterMissing: "Not given — band taken around the whole room",
+  counterMeasured: (m: string, k: number) => `Measured from the drawing: ${m} m along ${k} run${k === 1 ? "" : "s"} (blue on the plan)`,
+  counterOverride: (m: string) => `Your length is used; the drawing measures ${m} m`,
+  counterUseMeasured: "Use measured",
+  counterMeasure: "Measure from drawing",
+  counterNone: "No counter lines found on the drawing — type the length",
   confirmDetect: "Re-detect will replace automatic rooms on this sheet (reviewed and manual rooms are kept). Continue?",
 };
 
@@ -359,6 +364,11 @@ const ar: Dict = {
   counterLength: "طول الكاونتر (م)",
   counterHint: "طول سطح العمل الذي يعلوه بلاط. يتبع شريط البلاط الكاونتر ويُدهن باقي الجدار.",
   counterMissing: "غير محدد — احتُسب الشريط على كامل محيط الغرفة",
+  counterMeasured: (m: string, k: number) => `مقاس من المخطط: ${m} م على ${k} ${k === 1 ? "امتداد" : "امتدادات"} (بالأزرق على المخطط)`,
+  counterOverride: (m: string) => `يُستخدم الطول الذي أدخلته؛ القياس من المخطط ${m} م`,
+  counterUseMeasured: "استخدم المقاس",
+  counterMeasure: "قِس من المخطط",
+  counterNone: "لم تُعثر على خطوط كاونتر في المخطط — أدخل الطول",
   confirmDetect: "إعادة الاكتشاف ستستبدل الغرف التلقائية في هذه اللوحة (تبقى الغرف اليدوية والمراجعة). متابعة؟",
 };
 

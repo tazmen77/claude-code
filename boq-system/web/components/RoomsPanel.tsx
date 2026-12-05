@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, ChevronLeft, ChevronRight, CircleAlert, Trash2 } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, CircleAlert, Ruler, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { Category, FinishEntry, PageInfo, Room, Settings } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
@@ -73,6 +73,53 @@ function FinishPickers({
         })}
       </div>
     </div>
+  );
+}
+
+function CounterField({ room, onPatch }: { room: Room; onPatch: (b: Record<string, unknown>) => void }) {
+  const { t, n } = useI18n();
+  const q = room.qty;
+  const [tried, setTried] = useState(false);
+  const auto = room.counter_auto_m;
+  const manual = room.counter_length_m;
+  let hint: React.ReactNode = t.counterHint;
+  if (manual !== null && auto !== null) hint = t.counterOverride(n(auto));
+  else if (auto !== null) hint = t.counterMeasured(n(auto), room.counter_runs.length);
+  else if (q.counter_assumed)
+    hint = (
+      <span className="flex items-center gap-1 text-warn">
+        <CircleAlert size={13} /> {tried ? t.counterNone : t.counterMissing}
+      </span>
+    );
+  else if (tried) hint = t.counterNone;
+  return (
+    <Field label={t.counterLength} hint={hint}>
+      <div className="flex gap-2">
+        <NumberInput
+          value={manual}
+          min={0}
+          placeholder={auto !== null ? n(auto) : q.perimeter_m !== null ? n(q.perimeter_m) : ""}
+          onCommit={(v) => onPatch(v === null ? { clear_counter: true } : { counter_length_m: v })}
+        />
+        {manual !== null && auto !== null ? (
+          <Button size="sm" className="shrink-0" onClick={() => onPatch({ clear_counter: true })}>
+            {t.counterUseMeasured}
+          </Button>
+        ) : (
+          <Button
+            size="sm"
+            className="shrink-0"
+            icon={<Ruler size={14} />}
+            onClick={() => {
+              setTried(true);
+              onPatch({ measure_counter: true });
+            }}
+          >
+            {t.counterMeasure}
+          </Button>
+        )}
+      </div>
+    </Field>
   );
 }
 
@@ -179,25 +226,7 @@ export function RoomDetail({
       <FinishPickers room={room} schedule={schedule} onPatch={onPatch} />
 
       {(q.counter_band || room.category === "kitchen") && (
-        <Field
-          label={t.counterLength}
-          hint={
-            q.counter_assumed ? (
-              <span className="flex items-center gap-1 text-warn">
-                <CircleAlert size={13} /> {t.counterMissing}
-              </span>
-            ) : (
-              t.counterHint
-            )
-          }
-        >
-          <NumberInput
-            value={room.counter_length_m}
-            min={0}
-            placeholder={q.perimeter_m !== null ? n(q.perimeter_m) : ""}
-            onCommit={(v) => onPatch(v === null ? { clear_counter: true } : { counter_length_m: v })}
-          />
-        </Field>
+        <CounterField room={room} onPatch={onPatch} />
       )}
 
       <div>

@@ -234,6 +234,33 @@ def test_finish_schedule_tags_and_coded_boq():
         assert client.get(f"/api/projects/{p['id']}/export.pdf?lang={lang}").content[:4] == b"%PDF"
 
 
+def test_counter_measured_from_drawing():
+    p, page, _ = _project_with_plan(finishes=True, counters=True)
+    client.patch(f"/api/projects/{p['id']}", json={"settings": {"ceiling_height_m": 3.0}})
+    r = client.post(f"/api/pages/{page['id']}/detect", json={}).json()
+    assert r["info"]["counters"] == 1
+    rooms = {x["name"]: x for x in r["page"]["rooms"]}
+    k = rooms["KITCHEN"]
+    assert k["counter_auto_m"] == pytest.approx(5.2, abs=0.15)
+    assert len(k["counter_runs"]) == 2 and all(len(run["from"]) == 2 for run in k["counter_runs"])
+    assert k["counter_length_m"] is None and k["qty"]["counter_source"] == "drawing"
+    assert not k["qty"]["counter_assumed"]
+    assert rooms["BEDROOM"]["counter_auto_m"] is None
+    boq = client.get(f"/api/projects/{p['id']}/boq").json()
+    items = {i["key"]: i for i in boq["items"]}
+    assert items["WT:W-3"]["qty"] == pytest.approx(k["counter_auto_m"] * 0.6, rel=1e-3)
+    assert not any(i["code"] == "counter_missing" for i in boq["issues"])
+    assert any("measured from the counter lines" in a for a in boq["assumptions"])
+    # a typed length wins; clearing it goes back to the measured one
+    kq = client.patch(f"/api/rooms/{k['id']}", json={"counter_length_m": 3.0}).json()
+    assert kq["qty"]["counter_source"] == "manual" and kq["qty"]["counter_m"] == 3.0
+    kq = client.patch(f"/api/rooms/{k['id']}", json={"clear_counter": True}).json()
+    assert kq["qty"]["counter_source"] == "drawing" and kq["qty"]["counter_m"] == pytest.approx(k["counter_auto_m"])
+    # editing the outline re-measures; an explicit re-measure works too
+    kq = client.patch(f"/api/rooms/{k['id']}", json={"measure_counter": True}).json()
+    assert kq["counter_auto_m"] == pytest.approx(k["counter_auto_m"])
+
+
 def test_window_schedule_is_not_a_finish_schedule():
     from app.finishes import parse_schedule
     L = lambda t, x, y: {"text": t, "bbox": [x, y, x + 6 * len(t), y + 6], "dir": (1.0, 0.0), "size": 6.6}  # noqa

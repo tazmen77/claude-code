@@ -10,7 +10,8 @@ def mm(v: float) -> float:
     return v * PT_PER_MM_AT_100
 
 
-def make_plan(path: Path, with_scale_text: bool = True, door_gap: bool = True, finishes: bool = False) -> dict:
+def make_plan(path: Path, with_scale_text: bool = True, door_gap: bool = True, finishes: bool = False,
+              counters: bool = False) -> dict:
     """A 3-room plan: BEDROOM 4000x3600, BATH 1800x2000, KITCHEN 3000x3600 + corridor.
 
     Walls are 200 mm thick double lines with poché fill, the bath has a floor-tile hatch, and doors
@@ -69,6 +70,19 @@ def make_plan(path: Path, with_scale_text: bool = True, door_gap: bool = True, f
     for k in range(1, 7):
         y = 200 + k * 300
         page.draw_line((ox + mm(4400), oy + mm(y)), (ox + mm(6200), oy + mm(y)), color=(0.55, 0.55, 0.55), width=0.15)
+
+    if counters:
+        # L-shaped kitchen worktop, 600 deep, along the top wall and the right wall (thin grey front line
+        # with an end return), a sink on it. Wall behind it: 2800 (top) + 2400 (right) = 5.2 m
+        def ln(x0, y0, x1, y1):
+            page.draw_line((ox + mm(x0), oy + mm(y0)), (ox + mm(x1), oy + mm(y1)), color=(0.4, 0.4, 0.4), width=0.3)
+        ln(6400, 800, 8600, 800)
+        ln(8600, 800, 8600, 2600)
+        ln(8600, 2600, 9200, 2600)
+        page.draw_rect(pymupdf.Rect(ox + mm(7000), oy + mm(300), ox + mm(7800), oy + mm(700)),
+                       color=(0.4, 0.4, 0.4), width=0.3)
+        # a wardrobe 600 deep in the bedroom: not a kitchen, never measured
+        ln(200, 2400, 2400, 2400)
 
     def label(x, y, *lines):
         for i, t in enumerate(lines):

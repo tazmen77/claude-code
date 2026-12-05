@@ -61,6 +61,7 @@ T = {
             "wet_tile": "Wet-area wall tiles to {h}",
             "full": "full height",
             "upturn": "Waterproofing upturn {u} m",
+            "band_drawing": "Counter lengths for {n} room(s) ({names}) measured from the counter lines on the drawings",
             "band": "Wall finishes with tiles above the counter: tiled band {h} m high along each room's counter "
                     "length (whole perimeter where no length is given), rest of the wall painted",
         },
@@ -123,6 +124,7 @@ T = {
             "wet_tile": "بلاط جدران المناطق الرطبة حتى {h}",
             "full": "كامل الارتفاع",
             "upturn": "رفع العزل المائي {u} م",
+            "band_drawing": "أطوال الكاونتر لـ {n} غرفة ({names}) مقاسة من خطوط الكاونتر في المخططات",
             "band": "تشطيبات الجدران مع بلاط فوق الكاونتر: شريط بلاط بارتفاع {h} م بطول الكاونتر لكل غرفة (كامل المحيط إن لم يُحدد الطول) والباقي دهان",
         },
     },

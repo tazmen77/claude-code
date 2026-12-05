@@ -328,6 +328,28 @@ export function Viewer(p: Props) {
                 </g>
               );
             })}
+            {selected?.counter_runs?.map((run, i) => (
+              <g key={`c-${i}`} className="pointer-events-none">
+                <line
+                  x1={run.from[0]}
+                  y1={run.from[1]}
+                  x2={run.to[0]}
+                  y2={run.to[1]}
+                  stroke="white"
+                  strokeWidth={8 / s}
+                  strokeLinecap="round"
+                />
+                <line
+                  x1={run.from[0]}
+                  y1={run.from[1]}
+                  x2={run.to[0]}
+                  y2={run.to[1]}
+                  stroke="var(--brand)"
+                  strokeWidth={4.5 / s}
+                  strokeLinecap="round"
+                />
+              </g>
+            ))}
             {p.preview && p.preview.length >= 3 && (
               <polygon
                 points={p.preview.map((q) => q.join(",")).join(" ")}

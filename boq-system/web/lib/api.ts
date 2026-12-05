@@ -12,6 +12,8 @@ export interface RoomQty {
   doors: number;
   counter_band: boolean;
   counter_assumed: boolean;
+  counter_source: "" | "manual" | "drawing" | "assumed";
+  counter_m: number | null;
   height_m: number | null;
 }
 
@@ -25,6 +27,13 @@ export interface FinishEntry {
 }
 
 export type RoomFinishes = Partial<Record<"floor" | "wall" | "ceiling" | "skirting", string>>;
+
+export interface CounterRun {
+  from: number[];
+  to: number[];
+  length_m: number;
+  depth_mm: number;
+}
 
 export interface Room {
   id: string;
@@ -44,6 +53,8 @@ export interface Room {
   finishes: RoomFinishes;
   finishes_source: "tag" | "manual" | "";
   counter_length_m: number | null;
+  counter_auto_m: number | null;
+  counter_runs: CounterRun[];
   source: "auto" | "vision" | "manual";
   confidence: number;
   reviewed: boolean;

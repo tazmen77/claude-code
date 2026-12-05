@@ -32,6 +32,7 @@ class RoomQty:
     counter_length_m: float | None = None
     counter_band: bool = False                         # wall finish is 'tiles above counter'
     counter_assumed: bool = False                      # ... and no counter length given (perimeter used)
+    counter_source: str = ""                           # manual | drawing | assumed
     contributions: dict = field(default_factory=dict)  # item key -> qty
 
 
@@ -71,7 +72,8 @@ def compute_room(room: Room, page: Page, s: dict, schedule: dict | None = None) 
     rq = RoomQty(room.id, room.page_id, room.name, room.category, page.level or page.title, _r(area), _r(per),
                  H, doors, src)
     rq.finishes = dict(fin)
-    rq.counter_length_m = room.counter_length_m
+    rq.counter_length_m = room.counter_length_m if room.counter_length_m is not None else room.counter_auto_m
+    rq.counter_source = "manual" if room.counter_length_m is not None else "drawing" if room.counter_auto_m is not None else ""
     if area is None or room.category == "excluded":
         return rq
     cat = room.category
@@ -177,6 +179,7 @@ def _coded_walls_ceiling(rq: RoomQty, fin: dict, schedule: dict, cat: str, area:
                 if run is None:
                     # no worktop length yet: band around the whole room (upper bound), flagged for review
                     rq.counter_assumed = True
+                    rq.counter_source = "assumed"
                     run = per
                 rq.wall_tile_m2 = max(run, 0.0) * band
                 full = wall_area(H) or 0.0
@@ -350,6 +353,9 @@ def build_boq(project: Project, lang: str = "en") -> dict:
     ]
     if any(e.get("treatment") == "mixed" for e in schedule.values()):
         assumptions.append(a["band"].format(h=s.get("counter_tile_band_m")))
+        drawn = [rq for rq in rooms_out if rq.counter_band and rq.counter_source == "drawing"]
+        if drawn:
+            assumptions.append(a["band_drawing"].format(n=len(drawn), names=", ".join(rq.name for rq in drawn[:6])))
     return {
         "lang": lang,
         "currency": project.currency,

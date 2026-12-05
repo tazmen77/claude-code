@@ -6,7 +6,7 @@ from pathlib import Path
 
 from sqlalchemy.orm import Session
 
-from . import regions, vision
+from . import counters, regions, vision
 from .db import Page, Room
 from .ingest import PT_TO_MM, SCALE_RE, parse_dims
 from .finishes import assign_room_tags
@@ -279,3 +279,61 @@ def apply_finish_tags(page: Page) -> int:
 
 def fill_at(data_dir: Path, page: Page, x: float, y: float) -> regions.Region | None:
     return regions.detect_region(get_mask(data_dir, page), (x, y), None, _min_area(page.mm_per_unit))
+
+
+# ----------------------------------------------------------------------------- kitchen counters
+def page_pdf(page: Page) -> Path | None:
+    d = page.drawing
+    if d is None or d.kind != "pdf" or not page.has_text:
+        return None
+    p = Path(d.stored_path)
+    return p if p.exists() else None
+
+
+def needs_counter(room: Room, schedule: dict | None) -> bool:
+    """Kitchens, and any room whose wall finish is 'tiles above the counter'."""
+    if room.category == "kitchen":
+        return True
+    code = (room.finishes or {}).get("wall")
+    e = (schedule or {}).get(code) if code else None
+    return bool(e) and e.get("treatment") == "mixed"
+
+
+def _zones(page: Page, room: Room, rules: dict) -> list:
+    """Label points inside an open-plan room, tagged kitchen / not (furniture filter)."""
+    out = []
+    for lb in (page.analysis or {}).get("labels", []):
+        pos = lb.get("pos")
+        if pos and room.polygon and regions.point_in_polygon(tuple(pos), room.polygon) and lb["name"] in room.name:
+            out.append((pos[0], pos[1], classify(lb["name"], rules)[0] == "kitchen"))
+    return out
+
+
+def measure_counter(data_dir: Path, page: Page, room: Room, settings: dict) -> None:
+    """Measure the worktop run behind the counter from the drawing's vector lines (vector PDFs only).
+    Sets room.counter_auto_m / counter_runs; None when it can't be measured."""
+    room.counter_auto_m, room.counter_runs = None, []
+    pdf = page_pdf(page)
+    if pdf is None or not room.polygon or not page.mm_per_unit or (page.analysis or {}).get("units") != "pt":
+        return
+    a = page.analysis or {}
+    segs = counters.page_segments(pdf, page.index, data_dir / "pages" / page.id)
+    ms = get_mask(data_dir, page)
+    res = counters.measure(room.polygon, segs, ms.base, ms.ppu, page.mm_per_unit, a.get("words"),
+                           _zones(page, room, settings["rules"]))
+    if res is None:
+        return
+    room.counter_runs = res["runs"]
+    room.counter_auto_m = res["length_m"] if res["runs"] else None
+
+
+def measure_counters(data_dir: Path, page: Page, settings: dict, schedule: dict | None) -> int:
+    n = 0
+    for room in page.rooms:
+        if needs_counter(room, schedule):
+            try:
+                measure_counter(data_dir, page, room, settings)
+            except Exception:   # a measuring problem must never block detection
+                room.counter_auto_m, room.counter_runs = None, []
+            n += room.counter_auto_m is not None
+    return n

@@ -56,13 +56,15 @@ def room_json(r: Room, page: Page, settings: dict) -> dict:
         "label_dims_mm": r.label_dims_mm, "area_source": r.area_source, "manual_area_m2": r.manual_area_m2,
         "manual_perimeter_m": r.manual_perimeter_m, "height_m": r.height_m, "doors": r.doors,
         "deduction_m2": r.deduction_m2, "finishes": r.finishes or {}, "finishes_source": r.finishes_source or "",
-        "counter_length_m": r.counter_length_m,
+        "counter_length_m": r.counter_length_m, "counter_auto_m": r.counter_auto_m,
+        "counter_runs": r.counter_runs or [],
         "source": r.source, "confidence": r.confidence, "reviewed": r.reviewed,
         "notes": r.notes,
         "qty": {"area_m2": q.area_m2, "perimeter_m": q.perimeter_m, "source": q.area_source,
                 "wall_tile_m2": q.wall_tile_m2, "wall_paint_m2": q.wall_paint_m2, "skirting_m": q.skirting_m,
                 "ceiling_m2": q.ceiling_m2, "waterproof_m2": q.waterproof_m2, "doors": q.doors,
                 "counter_band": q.counter_band, "counter_assumed": q.counter_assumed,
+                "counter_source": q.counter_source, "counter_m": q.counter_length_m,
                 "height_m": q.height_m},
     }
 
@@ -324,7 +326,10 @@ def patch_page(page_id: str, body: PagePatch, db: Session = Depends(get_db)):
         pg.scale_note, pg.scale_confirmed = f"1:{body.scale_ratio} set by user", True
     if body.mm_per_unit:
         pg.mm_per_unit, pg.scale_source, pg.scale_confirmed = body.mm_per_unit, "calibrated", True
-    return page_json(pg, with_rooms=True, settings=merged_settings(pg.drawing.project.settings))
+    s = merged_settings(pg.drawing.project.settings)
+    if body.scale_ratio or body.mm_per_unit:
+        detect.measure_counters(DATA_DIR, pg, s, pg.drawing.project.finishes or {})
+    return page_json(pg, with_rooms=True, settings=s)
 
 
 class CalibrateIn(BaseModel):
@@ -350,7 +355,9 @@ def calibrate(page_id: str, body: CalibrateIn, db: Session = Depends(get_db)):
             r.polygon = detect.label_rect({"dims_mm": r.label_dims_mm, "pos": r.label_pos,
                                            "dir": r.label_dir}, pg.mm_per_unit)
             r.poly_area_units, r.poly_perimeter_units = regions.polygon_area(r.polygon), regions.polygon_perimeter(r.polygon)
-    return page_json(pg, with_rooms=True, settings=merged_settings(pg.drawing.project.settings))
+    s = merged_settings(pg.drawing.project.settings)
+    detect.measure_counters(DATA_DIR, pg, s, pg.drawing.project.finishes or {})
+    return page_json(pg, with_rooms=True, settings=s)
 
 
 class DetectIn(BaseModel):
@@ -370,6 +377,7 @@ def detect_page(page_id: str, body: DetectIn, db: Session = Depends(get_db)):
         if e.__class__.__module__.startswith("anthropic"):
             raise HTTPException(502, f"Vision request failed: {e}") from e
         raise
+    info["counters"] = detect.measure_counters(DATA_DIR, pg, s, pg.drawing.project.finishes or {})
     db.flush()
     db.refresh(pg)
     return {"info": info, "page": page_json(pg, with_rooms=True, settings=s)}
@@ -390,6 +398,7 @@ def detect_all(pid: str, body: DetectIn, db: Session = Depends(get_db)):
                 continue
             try:
                 results[pg.id] = detect.detect_rooms(db, DATA_DIR, pg, s, key, body.use_vision and bool(key))
+                results[pg.id]["counters"] = detect.measure_counters(DATA_DIR, pg, s, p.finishes or {})
             except Exception as e:  # one bad sheet must not stop the set
                 results[pg.id] = {"error": str(e)}
             db.flush()
@@ -426,6 +435,7 @@ class RoomPatch(BaseModel):
     finishes: dict | None = None
     counter_length_m: float | None = None
     clear_counter: bool | None = None
+    measure_counter: bool | None = None
     name: str | None = None
     category: str | None = None
     polygon: list[list[float]] | None = None
@@ -498,6 +508,10 @@ def patch_room(room_id: str, body: RoomPatch, db: Session = Depends(get_db)):
         r.counter_length_m = body.counter_length_m
     if body.clear_counter:
         r.counter_length_m = None
+    schedule = pg.drawing.project.finishes or {}
+    outline_changed = body.polygon is not None or body.category is not None or body.finishes is not None
+    if body.measure_counter or (outline_changed and detect.needs_counter(r, schedule)):
+        detect.measure_counter(DATA_DIR, pg, r, s)
     if body.clear_height:
         r.height_m = None
     return room_json(r, pg, s)

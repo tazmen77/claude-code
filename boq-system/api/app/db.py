@@ -117,6 +117,9 @@ class Room(Base):
     finishes_source: Mapped[str] = mapped_column(String(16), default="")  # tag | manual | ""
     # length of worktop run (m) for 'tiles above counter' wall finishes; None = not given yet
     counter_length_m: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # measured from the drawing's counter lines (vector PDFs): length (m) and the runs [{from, to, length_m}]
+    counter_auto_m: Mapped[float | None] = mapped_column(Float, nullable=True)
+    counter_runs: Mapped[list | None] = mapped_column(JSON, nullable=True)
     source: Mapped[str] = mapped_column(String(16), default="auto")  # auto|vision|manual
     confidence: Mapped[float] = mapped_column(Float, default=0.5)
     reviewed: Mapped[bool] = mapped_column(Boolean, default=False)
