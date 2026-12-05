@@ -271,3 +271,40 @@ def test_window_schedule_is_not_a_finish_schedule():
             L("W - 1", 80, 110), L("CEMENT RENDER AND EMULSION PAINT", 110, 110),
             L("C - 1", 80, 120), L("GYPSUM BOARD CEILING WITH PAINT", 110, 120)]
     assert [e["code"] for e in parse_schedule(rows)] == ["F-1", "W-1", "C-1"]
+
+
+def test_upload_batch_keeps_readable_files():
+    p = client.post("/api/projects", json={"name": "Batch"}).json()
+    good = Path(TMP) / "good.pdf"
+    make_plan(good)
+    with good.open("rb") as fh:
+        r = client.post(f"/api/projects/{p['id']}/drawings",
+                        files=[("files", ("good.pdf", fh, "application/pdf")),
+                               ("files", ("bad.pdf", io.BytesIO(b"not a pdf"), "application/pdf"))])
+    assert r.status_code == 200
+    body = r.json()
+    assert body[0]["filename"] == "good.pdf" and body[1]["error"].startswith("Could not read bad.pdf")
+    proj = client.get(f"/api/projects/{p['id']}").json()
+    assert [d["filename"] for d in proj["drawings"]] == ["good.pdf"]
+    r = client.post(f"/api/projects/{p['id']}/drawings",
+                    files=[("files", ("bad.pdf", io.BytesIO(b"not a pdf"), "application/pdf"))])
+    assert r.status_code == 422
+
+
+def test_redetect_keeps_typed_edits_and_ratio_rebuilds_label_rooms():
+    p, page, _ = _project_with_plan(finishes=True)
+    client.post(f"/api/pages/{page['id']}/detect", json={})
+    k = next(r for r in client.get(f"/api/pages/{page['id']}").json()["rooms"] if r["name"] == "KITCHEN")
+    client.patch(f"/api/rooms/{k['id']}", json={"counter_length_m": 4.4, "height_m": 2.8})
+    client.post(f"/api/pages/{page['id']}/detect", json={})
+    k2 = next(r for r in client.get(f"/api/pages/{page['id']}").json()["rooms"] if r["name"] == "KITCHEN")
+    assert k2["counter_length_m"] == 4.4 and k2["height_m"] == 2.8
+    # label-sized room keeps its real size when the scale ratio is typed in
+    client.patch(f"/api/rooms/{k2['id']}", json={"area_source": "label"})
+    before = next(r for r in client.get(f"/api/pages/{page['id']}").json()["rooms"] if r["id"] == k2["id"])
+    pg = client.patch(f"/api/pages/{page['id']}", json={"scale_ratio": 50}).json()
+    after = next(r for r in pg["rooms"] if r["id"] == k2["id"])
+    if before["polygon"] and before["label_dims_mm"]:
+        w0 = max(q[0] for q in before["polygon"]) - min(q[0] for q in before["polygon"])
+        w1 = max(q[0] for q in after["polygon"]) - min(q[0] for q in after["polygon"])
+        assert w1 == pytest.approx(2 * w0, rel=0.02)

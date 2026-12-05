@@ -104,6 +104,8 @@ export default function Workspace() {
     setUploading(true);
     try {
       const res = await api.upload(id, files);
+      const failed = res.filter((d) => d.error);
+      if (failed.length) err(new Error(failed.map((d) => d.error).join("; ")));
       const p = await loadProject();
       const firstNew = res.flatMap((d) => d.pages).find((pg) => pg.include) || res[0]?.pages[0];
       if (firstNew) setPageId(firstNew.id);
@@ -167,8 +169,10 @@ export default function Workspace() {
     try {
       replaceRoom(await api.patchRoom(rid, b));
       touch();
+      return true;
     } catch (e) {
       err(e);
+      return false;
     }
   };
 
@@ -279,6 +283,7 @@ export default function Workspace() {
           page &&
           (selected ? (
             <RoomDetail
+              key={selected.id}
               room={selected}
               settings={project.settings}
               schedule={project.finishes ?? {}}

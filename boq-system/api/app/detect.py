@@ -120,6 +120,10 @@ def vision_labels(data_dir: Path, page: Page, key: str) -> tuple[list[dict], dic
                     "is_floor_plan": res.get("is_floor_plan", True)}
 
 
+USER_FIELDS = ("counter_length_m", "height_m", "doors", "deduction_m2", "notes", "manual_area_m2",
+               "manual_perimeter_m")
+
+
 def detect_rooms(db: Session, data_dir: Path, page: Page, settings: dict, vision_key: str | None = None,
                  use_vision: bool = False) -> dict:
     rules = settings["rules"]
@@ -149,8 +153,15 @@ def detect_rooms(db: Session, data_dir: Path, page: Page, settings: dict, vision
     db.flush()
     current = db.query(Room).filter(Room.page_id == page.id).all()
     keep = [r for r in current if r.source == "manual" or r.reviewed]
+    # edits typed into automatic rooms survive re-detection: carried over to the new room of the same name
+    carry: dict[str, dict] = {}
     for r in current:
         if r not in keep:
+            e = {k: getattr(r, k) for k in USER_FIELDS if getattr(r, k) not in (None, "", 0)}
+            if r.finishes_source == "manual" and r.finishes:
+                e["finishes"], e["finishes_source"] = dict(r.finishes), "manual"
+            if e:
+                carry[r.name.split(" / ")[0]] = e   # open-plan names are rebuilt from the first label
             db.delete(r)
     db.flush()
     db.expire(page, ["rooms"])
@@ -248,6 +259,8 @@ def detect_rooms(db: Session, data_dir: Path, page: Page, settings: dict, vision
                     label_dims_mm=lb.get("dims_mm"), label_dir=lb.get("dir"), poly_area_units=area_u, poly_perimeter_units=per_u,
                     area_source=src, manual_area_m2=lb.get("area_m2") if (reg is None and not lb.get("dims_mm")) else None,
                     source="vision" if info["vision"] else "auto", confidence=_confidence(lb, reg, mm))
+        for k, v in carry.pop(lb["name"], {}).items():
+            setattr(room, k, v)
         db.add(room)
         if poly and src == "polygon":
             claimed.append((poly, room))

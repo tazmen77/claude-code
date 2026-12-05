@@ -76,7 +76,13 @@ function FinishPickers({
   );
 }
 
-function CounterField({ room, onPatch }: { room: Room; onPatch: (b: Record<string, unknown>) => void }) {
+function CounterField({
+  room,
+  onPatch,
+}: {
+  room: Room;
+  onPatch: (b: Record<string, unknown>) => void | Promise<boolean>;
+}) {
   const { t, n } = useI18n();
   const q = room.qty;
   const [tried, setTried] = useState(false);
@@ -110,9 +116,8 @@ function CounterField({ room, onPatch }: { room: Room; onPatch: (b: Record<strin
             size="sm"
             className="shrink-0"
             icon={<Ruler size={14} />}
-            onClick={() => {
-              setTried(true);
-              onPatch({ measure_counter: true });
+            onClick={async () => {
+              if ((await onPatch({ measure_counter: true })) !== false) setTried(true);
             }}
           >
             {t.counterMeasure}
@@ -134,7 +139,7 @@ export function RoomDetail({
   room: Room;
   settings: Settings;
   schedule: Record<string, FinishEntry>;
-  onPatch: (b: Record<string, unknown>) => void;
+  onPatch: (b: Record<string, unknown>) => void | Promise<boolean>;
   onDelete: () => void;
   onBack: () => void;
 }) {

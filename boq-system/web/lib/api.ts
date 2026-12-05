@@ -101,6 +101,7 @@ export interface DrawingInfo {
   kind: "pdf" | "image";
   page_count: number;
   pages: PageInfo[];
+  error?: string;
 }
 
 export interface Rules {

@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from . import detect, exports, ingest, regions, vision
-from .db import DATA_DIR, AppSetting, Drawing, Page, Project, Room, SessionLocal, init_db
+from .db import DATA_DIR, AppSetting, Drawing, Page, Project, Room, SessionLocal, _id, init_db
 from .quantities import build_boq, compute_room
 from .rules import DEFAULT_SETTINGS, classify, merged_settings
 
@@ -174,6 +174,13 @@ def patch_project(pid: str, body: ProjectPatch, db: Session = Depends(get_db)):
                     for r in pg.rooms:
                         if not r.category_locked:
                             r.category, _ = classify(r.name, s["rules"])
+    if body.finishes is not None or (body.settings is not None and "rules" in body.settings):
+        # rooms that now need a counter (became kitchens / wall code is now 'tiles above counter')
+        s = merged_settings(p.settings)
+        for d in p.drawings:
+            for pg in d.pages:
+                if any(r.counter_auto_m is None and detect.needs_counter(r, p.finishes) for r in pg.rooms):
+                    detect.measure_counters(DATA_DIR, pg, s, p.finishes or {})
     return project_json(p, full=True)
 
 
@@ -196,36 +203,42 @@ def upload_drawings(pid: str, files: list[UploadFile] = File(...), db: Session =
     out = []
     up_dir = DATA_DIR / "uploads" / pid
     up_dir.mkdir(parents=True, exist_ok=True)
+    errors = []
     for f in files:
         name = Path(f.filename or "drawing").name
         ext = Path(name).suffix.lower()
         if ext not in PDF_EXT | IMG_EXT:
             raise HTTPException(400, f"Unsupported file type: {name}")
-        d = Drawing(project_id=p.id, filename=name, kind="pdf" if ext in PDF_EXT else "image", stored_path="")
-        db.add(d)
-        db.flush()
-        dest = up_dir / f"{d.id}{ext}"
+        # read the file before touching the database, so one unreadable file in a batch doesn't take the
+        # others down with it and leaves nothing behind
+        did = _id()
+        dest = up_dir / f"{did}{ext}"
         with dest.open("wb") as fh:
             shutil.copyfileobj(f.file, fh)
-        d.stored_path = str(dest)
+        page_ids: list[str] = []
         try:
-            if d.kind == "pdf":
+            if ext in PDF_EXT:
                 import pymupdf
                 with pymupdf.open(dest) as doc:
                     n = doc.page_count
-                pages = [Page(drawing_id=d.id, index=i, width=0, height=0) for i in range(n)]
-                for pg in pages:
-                    db.add(pg)
-                db.flush()
-                results = ingest.ingest_pdf(dest, DATA_DIR, [pg.id for pg in pages], s["rules"])
+                page_ids = [_id() for _ in range(n)]
+                results = ingest.ingest_pdf(dest, DATA_DIR, page_ids, s["rules"])
             else:
-                pages = [Page(drawing_id=d.id, index=0, width=0, height=0)]
-                db.add(pages[0])
-                db.flush()
-                results = [ingest.ingest_image(dest, DATA_DIR, pages[0].id)]
+                page_ids = [_id()]
+                results = [ingest.ingest_image(dest, DATA_DIR, page_ids[0])]
         except Exception as e:  # corrupt / encrypted file
-            db.rollback()
-            raise HTTPException(422, f"Could not read {name}: {e}") from e
+            for pid_ in page_ids:
+                ingest.remove_page_files(DATA_DIR, pid_)
+            dest.unlink(missing_ok=True)
+            errors.append(f"Could not read {name}: {e}")
+            continue
+        d = Drawing(id=did, project_id=p.id, filename=name, kind="pdf" if ext in PDF_EXT else "image",
+                    stored_path=str(dest))
+        db.add(d)
+        pages = [Page(id=i, drawing_id=did, index=k, width=0, height=0) for k, i in enumerate(page_ids)]
+        for pg in pages:
+            db.add(pg)
+        db.flush()
         for pg, res in zip(pages, results):
             pg.width, pg.height = res["width"], res["height"]
             pg.has_text, pg.sheet_type = res["has_text"], res["sheet_type"]
@@ -243,6 +256,10 @@ def upload_drawings(pid: str, files: list[UploadFile] = File(...), db: Session =
         d.page_count = len(pages)
         db.flush()
         out.append({"id": d.id, "filename": d.filename, "pages": [page_json(pg) for pg in pages]})
+    if errors and not out:
+        raise HTTPException(422, "; ".join(errors))
+    for e in errors:  # partial success: the readable files are kept, the others reported
+        out.append({"id": None, "filename": e, "error": e, "pages": []})
     return out
 
 
@@ -328,8 +345,18 @@ def patch_page(page_id: str, body: PagePatch, db: Session = Depends(get_db)):
         pg.mm_per_unit, pg.scale_source, pg.scale_confirmed = body.mm_per_unit, "calibrated", True
     s = merged_settings(pg.drawing.project.settings)
     if body.scale_ratio or body.mm_per_unit:
+        _rebuild_label_rects(pg)
         detect.measure_counters(DATA_DIR, pg, s, pg.drawing.project.finishes or {})
     return page_json(pg, with_rooms=True, settings=s)
+
+
+def _rebuild_label_rects(pg: Page) -> None:
+    """Rooms built from label sizes keep their real size: rebuild their rectangles at the page's new scale."""
+    for r in pg.rooms:
+        if r.area_source == "label" and r.label_dims_mm and r.label_pos and pg.mm_per_unit:
+            r.polygon = detect.label_rect({"dims_mm": r.label_dims_mm, "pos": r.label_pos,
+                                           "dir": r.label_dir}, pg.mm_per_unit)
+            r.poly_area_units, r.poly_perimeter_units = regions.polygon_area(r.polygon), regions.polygon_perimeter(r.polygon)
 
 
 class CalibrateIn(BaseModel):
@@ -349,12 +376,7 @@ def calibrate(page_id: str, body: CalibrateIn, db: Session = Depends(get_db)):
     pg.scale_note = f"{body.distance_mm:g} mm over {d:.1f} units"
     if (pg.analysis or {}).get("units") == "pt":
         pg.scale_note += f" ≈ 1:{pg.mm_per_unit / ingest.PT_TO_MM:.0f}"
-    # rooms built from label sizes keep their real size: rebuild their rectangles at the new scale
-    for r in pg.rooms:
-        if r.area_source == "label" and r.label_dims_mm and r.label_pos:
-            r.polygon = detect.label_rect({"dims_mm": r.label_dims_mm, "pos": r.label_pos,
-                                           "dir": r.label_dir}, pg.mm_per_unit)
-            r.poly_area_units, r.poly_perimeter_units = regions.polygon_area(r.polygon), regions.polygon_perimeter(r.polygon)
+    _rebuild_label_rects(pg)
     s = merged_settings(pg.drawing.project.settings)
     detect.measure_counters(DATA_DIR, pg, s, pg.drawing.project.finishes or {})
     return page_json(pg, with_rooms=True, settings=s)
@@ -511,7 +533,10 @@ def patch_room(room_id: str, body: RoomPatch, db: Session = Depends(get_db)):
     schedule = pg.drawing.project.finishes or {}
     outline_changed = body.polygon is not None or body.category is not None or body.finishes is not None
     if body.measure_counter or (outline_changed and detect.needs_counter(r, schedule)):
-        detect.measure_counter(DATA_DIR, pg, r, s)
+        try:
+            detect.measure_counter(DATA_DIR, pg, r, s)
+        except Exception:  # a measuring problem must never lose the user's edit
+            r.counter_auto_m, r.counter_runs = None, []
     if body.clear_height:
         r.height_m = None
     return room_json(r, pg, s)

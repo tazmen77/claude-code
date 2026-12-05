@@ -55,7 +55,7 @@ def room_area_perimeter(room: Room, page: Page) -> tuple[float | None, float | N
         return max(area, 0.0), room.poly_perimeter_units * k, "polygon"
     if room.label_dims_mm:
         a, b = room.label_dims_mm
-        return a * b / 1e6 - (room.deduction_m2 or 0), 2 * (a + b) / 1000, "label"
+        return max(a * b / 1e6 - (room.deduction_m2 or 0), 0.0), 2 * (a + b) / 1000, "label"
     return None, None, "none"
 
 
@@ -181,7 +181,9 @@ def _coded_walls_ceiling(rq: RoomQty, fin: dict, schedule: dict, cat: str, area:
                     rq.counter_assumed = True
                     rq.counter_source = "assumed"
                     run = per
-                rq.wall_tile_m2 = max(run, 0.0) * band
+                else:   # a measured or typed run never covers more wall than the room has
+                    run = min(max(run, 0.0), max(per - door_open_len, 0.0))
+                rq.wall_tile_m2 = run * band
                 full = wall_area(H) or 0.0
                 rq.wall_paint_m2 = max(full - rq.wall_tile_m2, 0.0)
                 c[f"WT:{wcode}"] = rq.wall_tile_m2
