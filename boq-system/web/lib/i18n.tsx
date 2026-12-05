@@ -176,6 +176,9 @@ const en = {
   codeLabel: "Code",
   counterBand: "Tiles above counter: band height (m)",
   notInSchedule: "Not in the schedule",
+  counterLength: "Counter length (m)",
+  counterHint: "Length of worktop run with tiles above it. The tiled band follows the counter; the rest of the wall is painted.",
+  counterMissing: "Not given — band taken around the whole room",
   confirmDetect: "Re-detect will replace automatic rooms on this sheet (reviewed and manual rooms are kept). Continue?",
 };
 
@@ -353,6 +356,9 @@ const ar: Dict = {
   codeLabel: "الرمز",
   counterBand: "بلاط فوق الكاونتر: ارتفاع الشريط (م)",
   notInSchedule: "غير موجود في الجدول",
+  counterLength: "طول الكاونتر (م)",
+  counterHint: "طول سطح العمل الذي يعلوه بلاط. يتبع شريط البلاط الكاونتر ويُدهن باقي الجدار.",
+  counterMissing: "غير محدد — احتُسب الشريط على كامل محيط الغرفة",
   confirmDetect: "إعادة الاكتشاف ستستبدل الغرف التلقائية في هذه اللوحة (تبقى الغرف اليدوية والمراجعة). متابعة؟",
 };
 

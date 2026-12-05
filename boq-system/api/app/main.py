@@ -56,11 +56,13 @@ def room_json(r: Room, page: Page, settings: dict) -> dict:
         "label_dims_mm": r.label_dims_mm, "area_source": r.area_source, "manual_area_m2": r.manual_area_m2,
         "manual_perimeter_m": r.manual_perimeter_m, "height_m": r.height_m, "doors": r.doors,
         "deduction_m2": r.deduction_m2, "finishes": r.finishes or {}, "finishes_source": r.finishes_source or "",
+        "counter_length_m": r.counter_length_m,
         "source": r.source, "confidence": r.confidence, "reviewed": r.reviewed,
         "notes": r.notes,
         "qty": {"area_m2": q.area_m2, "perimeter_m": q.perimeter_m, "source": q.area_source,
                 "wall_tile_m2": q.wall_tile_m2, "wall_paint_m2": q.wall_paint_m2, "skirting_m": q.skirting_m,
                 "ceiling_m2": q.ceiling_m2, "waterproof_m2": q.waterproof_m2, "doors": q.doors,
+                "counter_band": q.counter_band, "counter_assumed": q.counter_assumed,
                 "height_m": q.height_m},
     }
 
@@ -422,6 +424,8 @@ class RoomIn(BaseModel):
 
 class RoomPatch(BaseModel):
     finishes: dict | None = None
+    counter_length_m: float | None = None
+    clear_counter: bool | None = None
     name: str | None = None
     category: str | None = None
     polygon: list[list[float]] | None = None
@@ -488,6 +492,12 @@ def patch_room(room_id: str, body: RoomPatch, db: Session = Depends(get_db)):
         r.area_source = body.area_source
     if body.clear_manual:
         r.manual_area_m2 = r.manual_perimeter_m = None
+    if body.counter_length_m is not None:
+        if body.counter_length_m < 0:
+            raise HTTPException(400, "counter length must be positive")
+        r.counter_length_m = body.counter_length_m
+    if body.clear_counter:
+        r.counter_length_m = None
     if body.clear_height:
         r.height_m = None
     return room_json(r, pg, s)

@@ -10,6 +10,8 @@ export interface RoomQty {
   ceiling_m2: number | null;
   waterproof_m2: number | null;
   doors: number;
+  counter_band: boolean;
+  counter_assumed: boolean;
   height_m: number | null;
 }
 
@@ -41,6 +43,7 @@ export interface Room {
   deduction_m2: number;
   finishes: RoomFinishes;
   finishes_source: "tag" | "manual" | "";
+  counter_length_m: number | null;
   source: "auto" | "vision" | "manual";
   confidence: number;
   reviewed: boolean;

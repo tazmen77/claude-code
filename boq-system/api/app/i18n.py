@@ -47,6 +47,8 @@ T = {
             "no_rooms": "No rooms measured yet",
             "finish_code_unknown": "Finish codes used on the plans but missing from the schedule of finishes: {codes}",
             "room_no_finish": "{n} room(s) have no finish codes — generic finish items used for them",
+            "counter_missing": "Counter length not given for {n} room(s) with tiles above the counter ({names}) — "
+                               "the tiled band is taken around the whole room",
         },
         "code_missing": "(description not in the schedule of finishes)",
         "code_kind": {"FL": "Floor finish", "WT": "Wall tiling", "WP": "Wall finish", "SK": "Skirting",
@@ -59,8 +61,8 @@ T = {
             "wet_tile": "Wet-area wall tiles to {h}",
             "full": "full height",
             "upturn": "Waterproofing upturn {u} m",
-            "band": "Wall finishes with tiles above the counter: tiled band {h} m high over the room perimeter, "
-                    "rest of the wall painted (adjust in Rules)",
+            "band": "Wall finishes with tiles above the counter: tiled band {h} m high along each room's counter "
+                    "length (whole perimeter where no length is given), rest of the wall painted",
         },
     },
     "ar": {
@@ -108,6 +110,7 @@ T = {
             "no_rooms": "لم يتم قياس أي غرف بعد",
             "finish_code_unknown": "رموز تشطيب مستخدمة في المخططات وغير موجودة في جدول التشطيبات: {codes}",
             "room_no_finish": "{n} غرفة بدون رموز تشطيب — استُخدمت البنود العامة لها",
+            "counter_missing": "لم يُدخل طول الكاونتر لـ {n} غرفة ببلاط فوق الكاونتر ({names}) — احتُسب الشريط على كامل محيط الغرفة",
         },
         "code_missing": "(الوصف غير موجود في جدول التشطيبات)",
         "code_kind": {"FL": "تشطيب أرضيات", "WT": "تبليط جدران", "WP": "تشطيب جدران", "SK": "وزرة",
@@ -120,7 +123,7 @@ T = {
             "wet_tile": "بلاط جدران المناطق الرطبة حتى {h}",
             "full": "كامل الارتفاع",
             "upturn": "رفع العزل المائي {u} م",
-            "band": "تشطيبات الجدران مع بلاط فوق الكاونتر: شريط بلاط بارتفاع {h} م على محيط الغرفة والباقي دهان (قابل للتعديل)",
+            "band": "تشطيبات الجدران مع بلاط فوق الكاونتر: شريط بلاط بارتفاع {h} م بطول الكاونتر لكل غرفة (كامل المحيط إن لم يُحدد الطول) والباقي دهان",
         },
     },
 }

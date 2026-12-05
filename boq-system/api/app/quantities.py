@@ -29,6 +29,9 @@ class RoomQty:
     ceiling_m2: float | None = None
     waterproof_m2: float | None = None
     finishes: dict = field(default_factory=dict)       # {floor, wall, ceiling, skirting} codes
+    counter_length_m: float | None = None
+    counter_band: bool = False                         # wall finish is 'tiles above counter'
+    counter_assumed: bool = False                      # ... and no counter length given (perimeter used)
     contributions: dict = field(default_factory=dict)  # item key -> qty
 
 
@@ -68,6 +71,7 @@ def compute_room(room: Room, page: Page, s: dict, schedule: dict | None = None) 
     rq = RoomQty(room.id, room.page_id, room.name, room.category, page.level or page.title, _r(area), _r(per),
                  H, doors, src)
     rq.finishes = dict(fin)
+    rq.counter_length_m = room.counter_length_m
     if area is None or room.category == "excluded":
         return rq
     cat = room.category
@@ -166,10 +170,17 @@ def _coded_walls_ceiling(rq: RoomQty, fin: dict, schedule: dict, cat: str, area:
                 c["F.3.3"] = rq.wall_paint_m2
         elif treat == "mixed":
             band = float(s.get("counter_tile_band_m") or 0)
+            rq.counter_band = True
             if per is not None and H is not None:
                 band = min(band, H)
-                rq.wall_tile_m2 = per * band
-                rq.wall_paint_m2 = wall_area(H - band) if H - band > 0.01 else 0.0
+                run = rq.counter_length_m
+                if run is None:
+                    # no worktop length yet: band around the whole room (upper bound), flagged for review
+                    rq.counter_assumed = True
+                    run = per
+                rq.wall_tile_m2 = max(run, 0.0) * band
+                full = wall_area(H) or 0.0
+                rq.wall_paint_m2 = max(full - rq.wall_tile_m2, 0.0)
                 c[f"WT:{wcode}"] = rq.wall_tile_m2
                 if rq.wall_paint_m2:
                     c[f"WP:{wcode}"] = rq.wall_paint_m2
@@ -278,6 +289,11 @@ def build_boq(project: Project, lang: str = "en") -> dict:
     if missing:
         issues.append({"code": "finish_code_unknown", "severity": "warning",
                        "text": tr["issues"]["finish_code_unknown"].format(codes=", ".join(missing))})
+    no_counter = [rq for rq in rooms_out if rq.counter_assumed]
+    if no_counter:
+        issues.append({"code": "counter_missing", "severity": "warning",
+                       "text": tr["issues"]["counter_missing"].format(
+                           n=len(no_counter), names=", ".join(rq.name for rq in no_counter[:6]))})
     if schedule:
         uncoded = [rq for rq in rooms_out
                    if rq.category in ("wet", "kitchen", "dry") and rq.area_m2 is not None and not rq.finishes]

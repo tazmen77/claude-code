@@ -178,6 +178,28 @@ export function RoomDetail({
 
       <FinishPickers room={room} schedule={schedule} onPatch={onPatch} />
 
+      {(q.counter_band || room.category === "kitchen") && (
+        <Field
+          label={t.counterLength}
+          hint={
+            q.counter_assumed ? (
+              <span className="flex items-center gap-1 text-warn">
+                <CircleAlert size={13} /> {t.counterMissing}
+              </span>
+            ) : (
+              t.counterHint
+            )
+          }
+        >
+          <NumberInput
+            value={room.counter_length_m}
+            min={0}
+            placeholder={q.perimeter_m !== null ? n(q.perimeter_m) : ""}
+            onCommit={(v) => onPatch(v === null ? { clear_counter: true } : { counter_length_m: v })}
+          />
+        </Field>
+      )}
+
       <div>
         <div className="mb-1.5 text-[12.5px] font-medium text-ink-2">{t.quantities}</div>
         <dl className="divide-y divide-line rounded-lg border border-line text-[13px]">

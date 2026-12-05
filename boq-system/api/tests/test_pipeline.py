@@ -203,6 +203,19 @@ def test_finish_schedule_tags_and_coded_boq():
     # kitchen W-3: 0.6 m tiled band over the perimeter, the rest of the wall painted
     k = rooms["KITCHEN"]["qty"]
     assert items["WT:W-3"]["qty"] == pytest.approx(k["perimeter_m"] * 0.6, rel=1e-3)
+    assert any(i["code"] == "counter_missing" and "KITCHEN" in i["text"] for i in boq["issues"])
+    # with a counter length the band follows the worktop only; the rest of the wall is painted
+    wp_before = items["WP:W-3"]["qty"]
+    kid = rooms["KITCHEN"]["id"]
+    kq = client.patch(f"/api/rooms/{kid}", json={"counter_length_m": 4.2}).json()
+    assert kq["counter_length_m"] == 4.2 and kq["qty"]["counter_band"] and not kq["qty"]["counter_assumed"]
+    b2 = client.get(f"/api/projects/{p['id']}/boq").json()
+    i2 = {i["key"]: i for i in b2["items"]}
+    assert i2["WT:W-3"]["qty"] == pytest.approx(4.2 * 0.6, rel=1e-3)
+    assert i2["WT:W-3"]["qty"] + i2["WP:W-3"]["qty"] == pytest.approx(
+        items["WT:W-3"]["qty"] + wp_before, rel=1e-3)  # same wall area, split differently
+    assert not any(i["code"] == "counter_missing" for i in b2["issues"])
+    client.patch(f"/api/rooms/{kid}", json={"clear_counter": True})
     # bath has no SK code -> no skirting; corridor keeps generic items
     assert "F.4.1" in items and all(r["name"] != "BATH" for i in boq["items"] if i["unit"] == "m" for r in i["rooms"])
     assert any(i["code"] == "room_no_finish" for i in boq["issues"])

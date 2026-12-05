@@ -115,6 +115,8 @@ class Room(Base):
     # finish codes for this room {floor, wall, ceiling, skirting} (from tags on the plan or set by hand)
     finishes: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     finishes_source: Mapped[str] = mapped_column(String(16), default="")  # tag | manual | ""
+    # length of worktop run (m) for 'tiles above counter' wall finishes; None = not given yet
+    counter_length_m: Mapped[float | None] = mapped_column(Float, nullable=True)
     source: Mapped[str] = mapped_column(String(16), default="auto")  # auto|vision|manual
     confidence: Mapped[float] = mapped_column(Float, default=0.5)
     reviewed: Mapped[bool] = mapped_column(Boolean, default=False)
