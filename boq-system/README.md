@@ -37,6 +37,11 @@ used under `api/data/` (also where uploads and page renders live; override with 
 Tests: `cd api && python3 -m pytest -q` (synthetic 1:100 plan: labels, scale cross-check, door gaps,
 hatched bath, BOQ maths, xlsx/pdf in both languages).
 
+Browser tests: `cd web && npm run test:e2e` (Playwright). They start their own API on port 8010 with a
+fresh data folder (`web/e2e/.data`) and the web app on port 3010, generate the sample plan with the API's
+test fixture, and cover counter measuring, the plan overlay, overrides and batch uploads. Needs Python with
+the API's requirements and a Chromium for Playwright 1.63 (`npx playwright install chromium` if missing).
+
 ## Layout
 
 ```
