@@ -308,3 +308,68 @@ def test_redetect_keeps_typed_edits_and_ratio_rebuilds_label_rooms():
         w0 = max(q[0] for q in before["polygon"]) - min(q[0] for q in before["polygon"])
         w1 = max(q[0] for q in after["polygon"]) - min(q[0] for q in after["polygon"])
         assert w1 == pytest.approx(2 * w0, rel=0.02)
+
+
+def _kitchen(page_id: str) -> dict:
+    return next(r for r in client.get(f"/api/pages/{page_id}").json()["rooms"] if r["name"] == "KITCHEN")
+
+
+def test_counter_measure_error_keeps_room_edit(monkeypatch):
+    from app import counters
+    p, page, _ = _project_with_plan(finishes=True, counters=True)
+    client.post(f"/api/pages/{page['id']}/detect", json={})
+    k = _kitchen(page["id"])
+    poly = [[q[0] + 1, q[1]] for q in k["polygon"]]
+
+    def boom(*a, **kw):
+        raise RuntimeError("cannot read drawing")
+
+    monkeypatch.setattr(counters, "measure", boom)
+    r = client.patch(f"/api/rooms/{k['id']}", json={"polygon": poly})
+    assert r.status_code == 200
+    assert r.json()["polygon"] == poly and r.json()["counter_auto_m"] is None
+    assert _kitchen(page["id"])["polygon"] == poly   # the edit was saved
+
+
+def test_rules_and_schedule_changes_measure_counters():
+    no_kitchen = {**DEFAULT_RULES, "kitchen": [w for w in DEFAULT_RULES["kitchen"] if "KITCHEN" not in w]}
+    # rules: the room only becomes a kitchen after the rules change
+    p, page, _ = _project_with_plan(counters=True)
+    client.patch(f"/api/projects/{p['id']}", json={"settings": {"rules": no_kitchen}})
+    client.post(f"/api/pages/{page['id']}/detect", json={})
+    k = _kitchen(page["id"])
+    assert k["category"] != "kitchen" and k["counter_auto_m"] is None
+    client.patch(f"/api/projects/{p['id']}", json={"settings": {"rules": DEFAULT_RULES}})
+    k = _kitchen(page["id"])
+    assert k["category"] == "kitchen" and k["counter_auto_m"] == pytest.approx(5.2, abs=0.15)
+    # schedule: the wall code only becomes 'tiles above counter' after the schedule change
+    p, page, _ = _project_with_plan(finishes=True, counters=True)
+    client.patch(f"/api/projects/{p['id']}", json={"settings": {"rules": no_kitchen}})
+    sched = client.get(f"/api/projects/{p['id']}").json()["finishes"]
+    sched["W-3"]["treatment"] = "paint"
+    client.patch(f"/api/projects/{p['id']}", json={"finishes": sched})
+    client.post(f"/api/pages/{page['id']}/detect", json={})
+    assert _kitchen(page["id"])["counter_auto_m"] is None
+    sched["W-3"]["treatment"] = "mixed"
+    client.patch(f"/api/projects/{p['id']}", json={"finishes": sched})
+    assert _kitchen(page["id"])["counter_auto_m"] == pytest.approx(5.2, abs=0.15)
+
+
+def test_counter_run_capped_at_wall_length():
+    p, page, _ = _project_with_plan(finishes=True)
+    client.patch(f"/api/projects/{p['id']}", json={"settings": {"ceiling_height_m": 3.0}})
+    client.post(f"/api/pages/{page['id']}/detect", json={})
+    k = _kitchen(page["id"])
+    kq = client.patch(f"/api/rooms/{k['id']}", json={"counter_length_m": 100}).json()["qty"]
+    s = client.get(f"/api/projects/{p['id']}").json()["settings"]
+    wall_len = kq["perimeter_m"] - kq["doors"] * s["door_width_m"]
+    assert kq["wall_tile_m2"] == pytest.approx(wall_len * s["counter_tile_band_m"], abs=0.01)
+    assert kq["wall_tile_m2"] + kq["wall_paint_m2"] <= kq["perimeter_m"] * 3.0 + 0.01
+
+
+def test_label_area_never_negative():
+    p, page, _ = _project_with_plan()
+    client.post(f"/api/pages/{page['id']}/detect", json={})
+    k = _kitchen(page["id"])
+    kq = client.patch(f"/api/rooms/{k['id']}", json={"area_source": "label", "deduction_m2": 100}).json()["qty"]
+    assert kq["source"] == "label" and kq["area_m2"] == 0
