@@ -38,9 +38,11 @@ Tests: `cd api && python3 -m pytest -q` (synthetic 1:100 plan: labels, scale cro
 hatched bath, BOQ maths, xlsx/pdf in both languages).
 
 Browser tests: `cd web && npm run test:e2e` (Playwright). They start their own API on port 8010 with a
-fresh data folder (`web/e2e/.data`) and the web app on port 3010, generate the sample plan with the API's
+fresh data folder (`web/e2e/.data`) and a production build of the web app (built into `web/.next-e2e`, so
+a local `next dev` is untouched) on port 3010, generate the sample plan with the API's
 test fixture, and cover counter measuring, the plan overlay, overrides and batch uploads. Needs Python with
 the API's requirements and a Chromium for Playwright 1.63 (`npx playwright install chromium` if missing).
+CI runs both suites on pull requests that touch `boq-system/` (`.github/workflows/boq-tests.yml`).
 
 ## Layout
 

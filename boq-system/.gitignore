@@ -9,3 +9,4 @@ web/tsconfig.tsbuildinfo
 web/e2e/.data/
 web/test-results/
 web/playwright-report/
+web/.next-e2e/

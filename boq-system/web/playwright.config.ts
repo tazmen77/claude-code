@@ -13,12 +13,15 @@ export default defineConfig({
   timeout: 90_000,
   expect: { timeout: 15_000 },
   fullyParallel: false,
+  forbidOnly: !!process.env.CI,
+  retries: process.env.CI ? 1 : 0,
   workers: 1,
   reporter: [["list"]],
   use: {
     baseURL: `http://localhost:${WEB_PORT}`,
     viewport: { width: 1440, height: 900 },
-    trace: "off",
+    // traces only in CI, kept for failed tests (uploaded as an artifact by the workflow)
+    trace: process.env.CI ? "retain-on-failure" : "off",
   },
   webServer: [
     {
@@ -29,11 +32,12 @@ export default defineConfig({
       timeout: 60_000,
     },
     {
-      command: `npx next dev -p ${WEB_PORT}`,
+      // a production build: the dev server's on-demand compiling is flaky under test (Next.js invariant errors)
+      command: `npx next build && npx next start -p ${WEB_PORT}`,
       url: `http://127.0.0.1:${WEB_PORT}`,
-      env: { BOQ_API_URL: `http://127.0.0.1:${API_PORT}` },
+      env: { BOQ_API_URL: `http://127.0.0.1:${API_PORT}`, NEXT_DIST_DIR: ".next-e2e" },
       reuseExistingServer: false,
-      timeout: 180_000,
+      timeout: 300_000,
     },
   ],
 });
