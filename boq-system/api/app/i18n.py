@@ -51,6 +51,10 @@ T = {
                                "confirm the finish boundary on a marked plan, or remove the divider to price "
                                "one whole floor",
             "split_invalid": "Divider not usable, the whole floor is priced as one: {names}",
+            "wall_transition": "{n} continuous floor(s) measured once, but the wall finish changes and the change "
+                               "is not marked: {rooms}. Mark where it changes with a divider, or review the room "
+                               "to accept one wall finish throughout",
+            "wall_transition_room": "{room} ({a} {wa}, {b} {wb}; walls priced as {used} throughout)",
             "counter_missing": "Counter length not given for {n} room(s) with tiles above the counter ({names}) — "
                                "the tiled band is taken around the whole room",
         },
@@ -121,6 +125,8 @@ T = {
             "room_no_finish": "{n} غرفة بدون رموز تشطيب — استُخدمت البنود العامة لها",
             "split_estimated": "{n} أرضية مشتركة مُسعّرة كجزأين على خط فاصل تقديري ({names}) — أكّد حد التشطيب على مخطط معلَّم، أو احذف الخط لتسعير الأرضية كاملة مرة واحدة",
             "split_invalid": "الخط الفاصل غير صالح، تُسعّر الأرضية كاملة مرة واحدة: {names}",
+            "wall_transition": "{n} أرضية متصلة تُقاس مرة واحدة، لكن تشطيب الجدران يتغير ولم يُحدَّد موضع التغيير: {rooms}. حدّد موضع التغيير بخط فاصل، أو راجع الغرفة لاعتماد تشطيب جدران واحد",
+            "wall_transition_room": "{room} ({a} {wa}، {b} {wb}؛ الجدران مسعّرة {used} بالكامل)",
             "counter_missing": "لم يُدخل طول الكاونتر لـ {n} غرفة ببلاط فوق الكاونتر ({names}) — احتُسب الشريط على كامل محيط الغرفة",
         },
         "code_missing": "(الوصف غير موجود في جدول التشطيبات)",

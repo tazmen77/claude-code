@@ -53,12 +53,13 @@ the printed sizes (`app/dims.py`). The rectangle is used only if it is empty of 
 its sides run along walls. A traced outline is only shrunk to sides that are real walls, so glass screens and
 low partitions inside a bathroom don't split it. Open-plan rooms (kitchen, dining, living, majlis...) may share
 one traced space; it is then pushed out over kitchen counters and bulkhead lines to the walls behind them (up
-to 700 mm, only in pieces closed off by walls, so it never runs out through a door or window), and two labels
-in one space are measured once (same finishes) or split by the estimated divider (different finishes).
-Against the RC5 reference register for project 2709, 26 of 45 rooms are within 2 %, 31 within 5 % and 36
-within 10 % (none were within 2 % originally); kitchen + living together are within 1.2 % and guest dining +
-majlis within 0.01 %, but the estimated halfway divider puts the kitchen share 4.7 % low until it is moved
-to the real line. VF240044 is unchanged (22 of 24 outlined rooms within 2 % of their printed sizes).
+to 700 mm, only in pieces closed off by walls, so it never runs out through a door or window). Two labels
+in one space with the same floor code are one continuous floor, measured once (RC5 §2: a wall finish change
+does not define a floor boundary); when their wall finishes differ, a review warning names both codes and
+says which one the walls are priced at until the change is marked with a divider or the room is reviewed.
+Only different floor codes get an estimated halfway divider. Against the RC5 reference register for project
+2709, 26 of 45 rooms are within 2 %, 31 within 5 % and 36 within 10 % (none were within 2 % originally);
+kitchen + living (one F-2 floor) are within 1.2 % and guest dining + majlis within 0.01 %. VF240044 is unchanged (22 of 24 outlined rooms within 2 % of their printed sizes).
 L-shaped rooms and rooms with no printed size chain are still traced outlines: check them against the
 printed dimensions.
 

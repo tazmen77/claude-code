@@ -16,6 +16,7 @@ export interface RoomQty {
   counter_m: number | null;
   shares: ShareQty[];
   split_error: string;
+  wall_transition: { name: string; finishes: RoomFinishes }[];
   height_m: number | null;
 }
 

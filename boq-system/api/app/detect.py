@@ -410,28 +410,52 @@ def apply_finish_tags(page: Page) -> int:
     return n
 
 
-def propose_split(page: Page, room: Room, tags: list[dict]) -> None:
-    """Open-plan room holding two labels (RC5 §2): a continuous finish stays one whole footprint; when the
-    two labels carry different finish codes, propose an estimated straight divider halfway between them.
-    A divider the user set or confirmed is never replaced."""
-    if room.split and not room.split.get("estimated"):
-        return
+def label_finishes(page: Page, room: Room) -> tuple[list[str], list[dict], list[dict]] | None:
+    """For a room holding two labels ('A / B'): the two names, their labels and the finish codes written
+    next to each. None when the room is not such a pair or a label can't be found inside it."""
     parts = room.name.split(" / ")
     if len(parts) != 2 or not room.polygon:
-        room.split = None
-        return
-    labels = (page.analysis or {}).get("labels", [])
+        return None
+    a = page.analysis or {}
+    labels, tags = a.get("labels", []), a.get("finish_tags", [])
     found = []
     for part in parts:
         lb = next((lb for lb in labels if lb["name"] == part and lb.get("pos") and
                    regions.point_in_polygon(tuple(lb["pos"]), room.polygon)), None)
         if lb is None:
-            room.split = None
-            return
+            return None
         found.append(lb)
-    fins = [assign_room_tags(tags, lb["pos"], room.polygon, regions.point_in_polygon) for lb in found]
-    if not all(fins) or fins[0] == fins[1]:
-        room.split = None   # same finish throughout (or unknown): measure the whole footprint once
+    fins = [assign_room_tags(tags, lb["pos"], room.polygon, regions.point_in_polygon) or {} for lb in found]
+    return parts, found, fins
+
+
+def wall_transition(page: Page, room: Room) -> list[dict] | None:
+    """The two labels of one continuous floor carry the same floor code but different wall (or skirting)
+    codes: RC5 §2 measures the floor once and leaves the wall finish change to the reviewer to mark.
+    Returns [{name, finishes}, ...] for the two labels, or None."""
+    res = label_finishes(page, room)
+    if res is None:
+        return None
+    parts, _, fins = res
+    if not all(fins) or fins[0] == fins[1] or not fins[0].get("floor") or fins[0].get("floor") != fins[1].get("floor"):
+        return None
+    return [{"name": parts[i], "finishes": fins[i]} for i in range(2)]
+
+
+def propose_split(page: Page, room: Room, tags: list[dict]) -> None:
+    """Open-plan room holding two labels (RC5 §2): a continuous floor stays one whole footprint, even when
+    the wall finishes differ (a wall finish change does not define a floor boundary; it is flagged for
+    review instead). Only when the floor codes differ is an estimated straight divider proposed halfway
+    between the labels. A divider the user set or confirmed is never replaced."""
+    if room.split and not room.split.get("estimated"):
+        return
+    res = label_finishes(page, room)
+    if res is None:
+        room.split = None
+        return
+    parts, found, fins = res
+    if not all(fins) or fins[0] == fins[1] or fins[0].get("floor") == fins[1].get("floor"):
+        room.split = None   # one continuous floor (or finishes unknown): measure the whole footprint once
         return
     rules = merged_settings(page.drawing.project.settings)["rules"]
     markers = [list(found[0]["pos"]), list(found[1]["pos"])]

@@ -245,6 +245,8 @@ const en = {
   includeMechanical: "Include mechanical services in route checks",
   sharedFloor: "Shared floor",
   sharedWhole: "One continuous floor: measured once over the whole outline. Divide it only when the two parts have different finishes.",
+  wallTransition: (a: string, b: string, used: string) =>
+    `The wall finish changes here (${a} → ${b}) but where is not marked: walls are priced as ${used} throughout. Mark the change with a divider, or mark the room reviewed to accept that.`,
   divide: "Divide into two shares",
   dividerEstimated: "Estimated divider",
   dividerConfirmed: "Confirmed divider",
@@ -506,6 +508,8 @@ const ar: Dict = {
   includeMechanical: "تضمين الخدمات الميكانيكية في فحص المسارات",
   sharedFloor: "أرضية مشتركة",
   sharedWhole: "أرضية متصلة واحدة: تُقاس مرة واحدة على كامل المحيط. قسّمها فقط إذا اختلف تشطيب الجزأين.",
+  wallTransition: (a: string, b: string, used: string) =>
+    `يتغير تشطيب الجدران هنا (${a} ← ${b}) دون تحديد موضع التغيير: الجدران مسعّرة ${used} بالكامل. حدّد موضع التغيير بخط فاصل، أو اعتمد الغرفة كمراجَعة لقبول ذلك.`,
   divide: "قسّم إلى جزأين",
   dividerEstimated: "خط فاصل تقديري",
   dividerConfirmed: "خط فاصل مؤكد",

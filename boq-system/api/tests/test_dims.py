@@ -75,3 +75,27 @@ def test_grow_to_walls_over_a_counter_but_not_through_a_door():
     # already at the walls: nothing to add
     full = regions.Region([[100, 100], [400, 100], [400, 300], [100, 300]], 300 * 200, 1000, (100, 100, 400, 300), 0, False)
     assert regions.grow_to_walls(full, walls, 1.0, 70) is None
+
+
+def _open_plan(kitchen_floor: str):
+    from app.db import Page, Room
+    tags = [{"code": c, "pos": p} for c, p in (
+        (kitchen_floor, [20, 50]), ("W-3", [28, 50]), ("C-1", [20, 56]),
+        ("F-2", [180, 50]), ("W-1", [188, 50]), ("C-1", [180, 56]))]
+    page = Page(analysis={"labels": [{"name": "OPEN KITCHEN", "pos": [24, 40]}, {"name": "LIVING", "pos": [184, 40]}],
+                        "finish_tags": tags})
+    room = Room(name="OPEN KITCHEN / LIVING", polygon=[[0, 0], [200, 0], [200, 100], [0, 100]], label_pos=[24, 40])
+    return page, room
+
+
+def test_continuous_floor_with_two_wall_finishes_is_flagged_not_divided():
+    from app import detect
+    page, room = _open_plan("F-2")
+    detect.propose_split(page, room, page.analysis["finish_tags"])
+    assert room.split is None                     # one F-2 floor: measured once, no estimated divider
+    t = detect.wall_transition(page, room)
+    assert [x["name"] for x in t] == ["OPEN KITCHEN", "LIVING"]
+    assert t[0]["finishes"]["wall"] == "W-3" and t[1]["finishes"]["wall"] == "W-1"
+    # different floor codes: a real floor boundary, not a wall transition
+    page, room = _open_plan("F-3")
+    assert detect.wall_transition(page, room) is None

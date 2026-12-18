@@ -119,6 +119,16 @@ function SharedFloor({
         {!sp ? (
           <>
             <p className="text-[12.5px] text-ink-3">{t.sharedWhole}</p>
+            {room.qty.wall_transition?.length === 2 && (
+              <p className="flex items-start gap-1 text-[12.5px] text-warn" data-testid="wall-transition">
+                <CircleAlert size={13} className="mt-0.5 shrink-0" />
+                {t.wallTransition(
+                  `${room.qty.wall_transition[0].name} ${room.qty.wall_transition[0].finishes.wall ?? "–"}`,
+                  `${room.qty.wall_transition[1].name} ${room.qty.wall_transition[1].finishes.wall ?? "–"}`,
+                  room.finishes?.wall ?? "–",
+                )}
+              </p>
+            )}
             <Button size="sm" onClick={() => save()}>
               {t.divide}
             </Button>

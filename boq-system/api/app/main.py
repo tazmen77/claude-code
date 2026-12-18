@@ -67,7 +67,7 @@ def room_json(r: Room, page: Page, settings: dict) -> dict:
                 "ceiling_m2": q.ceiling_m2, "waterproof_m2": q.waterproof_m2, "doors": q.doors,
                 "counter_band": q.counter_band, "counter_assumed": q.counter_assumed,
                 "counter_source": q.counter_source, "counter_m": q.counter_length_m,
-                "shares": q.shares, "split_error": q.split_error,
+                "shares": q.shares, "split_error": q.split_error, "wall_transition": q.wall_transition,
                 "height_m": q.height_m},
     }
 

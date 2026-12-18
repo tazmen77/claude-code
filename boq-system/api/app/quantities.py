@@ -37,6 +37,7 @@ class RoomQty:
     shares: list = field(default_factory=list)         # priced shares of a divided shared floor
     split_error: str = ""                              # divider set but not usable (why)
     split_estimated: bool = False                      # divider proposed by the app, not confirmed
+    wall_transition: list = field(default_factory=list)  # one floor, two wall finishes: change not yet marked
     contributions: dict = field(default_factory=dict)  # item key -> qty
 
 
@@ -88,6 +89,9 @@ def compute_room(room: Room, page: Page, s: dict, schedule: dict | None = None) 
             _fill_shares(rq, room, sp, geo, area, per, H, doors, s, schedule)
             rq.split_estimated = bool(sp.get("estimated"))
             return rq
+    if not room.reviewed:
+        from .detect import wall_transition   # detect imports the drawing stack; load it only when needed
+        rq.wall_transition = wall_transition(page, room) or []
     _fill(rq, area, per, rq.finishes, room.category, doors, H, s, schedule)
     return rq
 
@@ -366,6 +370,17 @@ def build_boq(project: Project, lang: str = "en") -> dict:
         issues.append({"code": "split_estimated", "severity": "warning",
                        "text": tr["issues"]["split_estimated"].format(
                            n=len(est), names=", ".join(rq.name for rq in est[:6]))})
+    trans = [rq for rq in rooms_out if rq.wall_transition]
+    if trans:
+        def _desc(rq):
+            a, b = rq.wall_transition
+            used = (rq.finishes or {}).get("wall") or "-"
+            return tr["issues"]["wall_transition_room"].format(
+                room=rq.name, a=a["name"], wa=a["finishes"].get("wall") or "-",
+                b=b["name"], wb=b["finishes"].get("wall") or "-", used=used)
+        issues.append({"code": "wall_transition", "severity": "warning",
+                       "text": tr["issues"]["wall_transition"].format(
+                           n=len(trans), rooms="; ".join(_desc(rq) for rq in trans[:6]))})
     bad = [rq for rq in rooms_out if rq.split_error]
     if bad:
         issues.append({"code": "split_invalid", "severity": "error",
