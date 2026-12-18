@@ -53,6 +53,10 @@ class Project(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
     drawings: Mapped[list["Drawing"]] = relationship(back_populates="project", cascade="all, delete-orphan",
                                                      order_by="Drawing.created_at")
+    evidence: Mapped[list["Evidence"]] = relationship(cascade="all, delete-orphan", order_by="Evidence.created_at")
+    reconciliations: Mapped[list["Reconciliation"]] = relationship(cascade="all, delete-orphan",
+                                                                   order_by="Reconciliation.created_at")
+    routes: Mapped[list["Route"]] = relationship(cascade="all, delete-orphan", order_by="Route.created_at")
 
 
 class Drawing(Base):
@@ -120,12 +124,66 @@ class Room(Base):
     # measured from the drawing's counter lines (vector PDFs): length (m) and the runs [{from, to, length_m}]
     counter_auto_m: Mapped[float | None] = mapped_column(Float, nullable=True)
     counter_runs: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # shared floor divided into two priced shares (RC5): {line: [x1,y1,x2,y2] % of the enclosing rectangle,
+    # markers: [[x,y],[x,y]], shares: [{name, category, finishes}, ...], source, estimated}
+    split: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     source: Mapped[str] = mapped_column(String(16), default="auto")  # auto|vision|manual
     confidence: Mapped[float] = mapped_column(Float, default=0.5)
     reviewed: Mapped[bool] = mapped_column(Boolean, default=False)
     notes: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     page: Mapped[Page] = relationship(back_populates="rooms")
+
+
+class Evidence(Base):
+    """One evidence submission (RC5 §1): a trusted PDF with page, reference (revision + location), reviewer
+    and declaration. History is kept; the current submission for a subject is the latest one. Current does
+    not mean accepted."""
+    __tablename__ = "evidence"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    subject: Mapped[str] = mapped_column(String(200))     # source token: room:<id>, item:<key>, steel:<mark>, ...
+    kind: Mapped[str] = mapped_column(String(32))         # document | steel | route | qs_signoff
+    filename: Mapped[str] = mapped_column(String(300))
+    stored_path: Mapped[str] = mapped_column(Text)
+    sha256: Mapped[str] = mapped_column(String(64))
+    size: Mapped[int] = mapped_column(Integer)
+    page: Mapped[int] = mapped_column(Integer)            # 1-based
+    reference: Mapped[str] = mapped_column(Text)
+    reviewer: Mapped[str] = mapped_column(String(200))
+    declaration: Mapped[bool] = mapped_column(Boolean, default=False)
+    inputs: Mapped[dict] = mapped_column(JSON, default=dict)
+    result: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class Reconciliation(Base):
+    """Independent quantities compared with the BOQ snapshot (RC5 §5)."""
+    __tablename__ = "reconciliations"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    reviewer: Mapped[str] = mapped_column(String(200))
+    document_id: Mapped[str] = mapped_column(String(200))
+    scope: Mapped[str] = mapped_column(Text)
+    csv_sha256: Mapped[str] = mapped_column(String(64))
+    fingerprint: Mapped[str] = mapped_column(String(64))  # BOQ snapshot the comparison was made against
+    complete: Mapped[bool] = mapped_column(Boolean, default=False)
+    rows: Mapped[list] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class Route(Base):
+    """Provisional service route (RC5 §4): one line per circuit / pipe with straight legs."""
+    __tablename__ = "routes"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    line_id: Mapped[str] = mapped_column(String(120))
+    service: Mapped[str] = mapped_column(String(32))      # electrical | plumbing | mechanical
+    size: Mapped[str] = mapped_column(String(120), default="")
+    location: Mapped[str] = mapped_column(Text, default="")
+    legs: Mapped[list] = mapped_column(JSON, default=list)  # [[horizontal_m, signed_vertical_m], ...]
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 
 
 class AppSetting(Base):

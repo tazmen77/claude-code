@@ -76,14 +76,14 @@ def page_segments(pdf_path: Path, index: int, cache_dir: Path | None = None) -> 
     return arr
 
 
-def solid_mask(ink: np.ndarray, ppu: float, mm_per_unit: float) -> np.ndarray:
+def solid_mask(ink: np.ndarray, ppu: float, mm_per_unit: float, fill_cavities: bool = True) -> np.ndarray:
     """Walls as solid blobs: close hatching, fill hollow (double-line) walls, drop anything thinner than a
     wall and compact blobs (fixtures, tags)."""
     close = max(3, int(round(1.6 * ppu)))           # hatch spacing ~1.5 pt
     m = cv2.morphologyEx(ink, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (close, close)))
     # hollow (double-line) walls: free space narrower than a wall cavity is filled when it is closed off
     # (an enclosed cavity) or runs on for a wall's length (a cavity open at a door or corner)
-    free = (m == 0).astype(np.uint8)
+    free = (m == 0).astype(np.uint8) if fill_cavities else np.zeros_like(m)
     r = max(1, int(CAVITY_MM / 2 / mm_per_unit * ppu))
     wide = cv2.morphologyEx(free, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1)))
     narrow = ((free > 0) & (wide == 0)).astype(np.uint8)

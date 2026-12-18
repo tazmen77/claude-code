@@ -2,7 +2,7 @@
 
 import { Check, ChevronLeft, ChevronRight, CircleAlert, Ruler, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import type { Category, FinishEntry, PageInfo, Room, Settings } from "@/lib/api";
+import type { Category, FinishEntry, PageInfo, Room, RoomFinishes, Settings } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { Badge, Button, CatChip, cx, Field, Input, NumberInput, Select } from "./ui";
 
@@ -71,6 +71,113 @@ function FinishPickers({
             </div>
           );
         })}
+      </div>
+    </div>
+  );
+}
+
+function SharedFloor({
+  room,
+  schedule,
+  onPatch,
+}: {
+  room: Room;
+  schedule: Record<string, FinishEntry>;
+  onPatch: (b: Record<string, unknown>) => void | Promise<boolean>;
+}) {
+  const { t, n } = useI18n();
+  const sp = room.split;
+  const [line, setLine] = useState((sp?.line ?? [50, 0, 50, 100]).join(", "));
+  const [source, setSource] = useState(sp?.source && !sp.estimated ? sp.source : "");
+  useEffect(() => {
+    setLine((sp?.line ?? [50, 0, 50, 100]).join(", "));
+  }, [sp?.line]);
+  const parts = room.name.split(" / ");
+  if (!sp && parts.length !== 2) return null;
+  const shares = room.qty.shares;
+  const kinds = ["floor", "wall", "ceiling", "skirting"] as const;
+  const save = (extra: Record<string, unknown> = {}) => {
+    const nums = line.split(/[,\s]+/).filter(Boolean).map(Number);
+    onPatch({ split: { line: nums, source: source || undefined, ...extra } });
+  };
+  const setShareCode = (i: number, k: string, v: string) => {
+    const cur = sp?.shares ?? [];
+    const next = [0, 1].map((j) => {
+      const f: RoomFinishes = { ...(cur[j]?.finishes ?? {}) };
+      if (j === i) (f as Record<string, string>)[k] = v;
+      return { ...(cur[j] ?? {}), finishes: f };
+    });
+    save({ shares: next });
+  };
+  return (
+    <div>
+      <div className="mb-1.5 flex items-center justify-between">
+        <span className="text-[12.5px] font-medium text-ink-2">{t.sharedFloor}</span>
+        {sp && <Badge tone={sp.estimated ? "warn" : "ok"}>{sp.estimated ? t.dividerEstimated : t.dividerConfirmed}</Badge>}
+      </div>
+      <div className="space-y-2.5 rounded-lg border border-line p-2.5">
+        {!sp ? (
+          <>
+            <p className="text-[12.5px] text-ink-3">{t.sharedWhole}</p>
+            <Button size="sm" onClick={() => save()}>
+              {t.divide}
+            </Button>
+          </>
+        ) : (
+          <>
+            {room.qty.split_error && (
+              <p className="flex items-center gap-1 text-[12.5px] text-err">
+                <CircleAlert size={13} /> {room.qty.split_error}
+              </p>
+            )}
+            {shares.map((sh, i) => (
+              <div key={i} className="rounded-md bg-surface-2 p-2">
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="truncate text-[13px] font-medium">{sh.name}</span>
+                  <span className="num shrink-0 text-[12.5px] text-ink-2">
+                    {t.shareArea} {n(sh.area_m2 ?? 0, 3)} {t.m2} · {t.shareWalls} {n(sh.wall_length_m ?? 0)} {t.m}
+                  </span>
+                </div>
+                <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+                  {kinds.map((k) => (
+                    <Select
+                      key={k}
+                      aria-label={`${sh.name} ${t.finishKinds[k]}`}
+                      className="h-8 text-[12px]"
+                      value={sh.finishes?.[k] ?? ""}
+                      onChange={(e) => setShareCode(i, k, e.target.value)}
+                    >
+                      <option value="">
+                        {t.finishKinds[k]}: {t.finishNone}
+                      </option>
+                      {Object.entries(schedule)
+                        .filter(([, e]) => e.kind === k)
+                        .map(([code]) => (
+                          <option key={code} value={code}>
+                            {t.finishKinds[k]}: {code}
+                          </option>
+                        ))}
+                    </Select>
+                  ))}
+                </div>
+              </div>
+            ))}
+            <Field label={t.dividerLine} hint={t.dividerHint}>
+              <Input value={line} onChange={(e) => setLine(e.target.value)} dir="ltr" className="num" />
+            </Field>
+            <Field label={t.dividerSource} hint={sp.estimated ? sp.source : undefined}>
+              <Input value={source} onChange={(e) => setSource(e.target.value)} />
+            </Field>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="primary" onClick={() => save()}>
+                {t.dividerSave}
+              </Button>
+              <Button size="sm" onClick={() => onPatch({ clear_split: true })}>
+                {t.dividerRemove}
+              </Button>
+            </div>
+          </>
+        )}
       </div>
     </div>
   );
@@ -229,6 +336,8 @@ export function RoomDetail({
       </div>
 
       <FinishPickers room={room} schedule={schedule} onPatch={onPatch} />
+
+      <SharedFloor room={room} schedule={schedule} onPatch={onPatch} />
 
       {(q.counter_band || room.category === "kitchen") && (
         <CounterField room={room} onPatch={onPatch} />

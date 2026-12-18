@@ -25,8 +25,9 @@ DEFAULT_SETTINGS = {
     # heights (metres). None = unknown -> must be confirmed before a final estimate.
     "ceiling_height_m": None,
     "wet_wall_tile_height_m": None,       # None = full height (to ceiling)
-    "kitchen_floor_as_wet": True,
-    "kitchen_wall_finish": "tile",        # tile|paint|other
+    # RC5: bathrooms wet, laundry wet, kitchens dry by default (dry = tiled floor, painted walls); editable
+    "kitchen_floor_as_wet": False,
+    "kitchen_wall_finish": "paint",       # tile|paint|other
     "kitchen_wall_tile_height_m": None,   # None = full height
     "counter_tile_band_m": 0.60,          # 'tiles above counter' wall finishes: tiled band height (rest painted)
     "skirting_height_mm": 100,
@@ -38,6 +39,8 @@ DEFAULT_SETTINGS = {
     "min_void_deduction_m2": 0.50,        # POMI convention: voids not exceeding 0.50 m2 are not deducted
     "dry_floor_finish": "porcelain",
     "dry_ceiling_finish": "gypsum",
+    "include_mechanical": False,          # services review: electrical and plumbing on, mechanical opt-in
+    "strict_validation": False,           # block BOQ exports until an independent reconciliation is signed off
     "rules": DEFAULT_RULES,
 }
 

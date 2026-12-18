@@ -14,6 +14,8 @@ export interface RoomQty {
   counter_assumed: boolean;
   counter_source: "" | "manual" | "drawing" | "assumed";
   counter_m: number | null;
+  shares: ShareQty[];
+  split_error: string;
   height_m: number | null;
 }
 
@@ -27,6 +29,27 @@ export interface FinishEntry {
 }
 
 export type RoomFinishes = Partial<Record<"floor" | "wall" | "ceiling" | "skirting", string>>;
+
+export interface ShareQty {
+  name: string;
+  category: Category;
+  finishes: RoomFinishes;
+  area_m2: number | null;
+  wall_length_m: number | null;
+  wall_tile_m2: number | null;
+  wall_paint_m2: number | null;
+  skirting_m: number | null;
+  ceiling_m2: number | null;
+  counter: boolean;
+}
+
+export interface RoomSplit {
+  line: number[];
+  markers: number[][];
+  shares: { name: string; category: Category; finishes: RoomFinishes }[];
+  source: string;
+  estimated: boolean;
+}
 
 export interface CounterRun {
   from: number[];
@@ -55,6 +78,8 @@ export interface Room {
   counter_length_m: number | null;
   counter_auto_m: number | null;
   counter_runs: CounterRun[];
+  split: RoomSplit | null;
+  split_line: number[][] | null;
   source: "auto" | "vision" | "manual";
   confidence: number;
   reviewed: boolean;
@@ -127,6 +152,8 @@ export interface Settings {
   min_void_deduction_m2: number;
   dry_floor_finish: string;
   dry_ceiling_finish: string;
+  include_mechanical: boolean;
+  strict_validation: boolean;
   rules: Rules;
 }
 
@@ -181,6 +208,74 @@ export interface Boq {
   assumptions: string[];
   ready: boolean;
   total: number | null;
+}
+
+export interface EvidenceRow {
+  id: string;
+  subject: string;
+  kind: "document" | "steel" | "route" | "qs_signoff";
+  filename: string;
+  sha256: string;
+  size: number;
+  page: number;
+  reference: string;
+  reviewer: string;
+  declaration: boolean;
+  inputs: Record<string, unknown>;
+  result: Record<string, unknown>;
+  created_at: string;
+  current: boolean;
+  comparison_valid?: boolean;
+}
+
+export interface RecRow {
+  code: string;
+  unit: string;
+  phase: string;
+  app_qty: number | null;
+  independent_qty: number | null;
+  ref: string;
+  status: "match" | "mismatch" | "missing" | "extra";
+  note?: string;
+  delta?: number;
+  delta_pct?: number | null;
+}
+
+export interface Reconciliation {
+  id: string;
+  reviewer: string;
+  document_id: string;
+  scope: string;
+  csv_sha256: string;
+  fingerprint: string;
+  complete: boolean;
+  rows: RecRow[];
+  created_at: string;
+}
+
+export interface ServiceRoute {
+  id: string;
+  line_id: string;
+  service: "electrical" | "plumbing" | "mechanical";
+  size: string;
+  location: string;
+  legs: number[][];
+  net_m: number;
+  updated_at: string;
+}
+
+export interface SignoffStatus {
+  status: "none" | "mismatch" | "stale" | "reconciled" | "signed";
+  fingerprint: string;
+  reconciliation: Reconciliation | null;
+  signoff: EvidenceRow | null;
+}
+
+export interface EvidenceState {
+  submissions: EvidenceRow[];
+  routes: ServiceRoute[];
+  signoff: SignoffStatus;
+  reconciliations: Reconciliation[];
 }
 
 export class ApiError extends Error {
@@ -252,8 +347,18 @@ export const api = {
   boq: (id: string, lang: string) => req<Boq>(`/projects/${id}/boq?lang=${lang}`),
   patchItems: (id: string, items: Record<string, { rate?: number | null; wastage?: number | null }>) =>
     req(`/projects/${id}/items`, { method: "PATCH", body: json({ items }) }),
+  evidence: (pid: string) => req<EvidenceState>(`/projects/${pid}/evidence`),
+  addEvidence: (pid: string, fd: FormData) => req<EvidenceRow>(`/projects/${pid}/evidence`, { method: "POST", body: fd }),
+  reconcile: (pid: string, fd: FormData) =>
+    req<{ reconciliation: Reconciliation; signoff: SignoffStatus }>(`/projects/${pid}/reconcile`, { method: "POST", body: fd }),
+  saveRoute: (pid: string, b: { line_id: string; service: string; size: string; location: string; legs: string }) =>
+    req<ServiceRoute>(`/projects/${pid}/routes`, { method: "POST", body: json(b) }),
+  deleteRoute: (rid: string) => req(`/routes/${rid}`, { method: "DELETE" }),
   visionStatus: () => req<{ configured: boolean; from_env: boolean; stored: boolean; model: string }>("/settings/vision"),
   setVisionKey: (api_key: string | null) => req("/settings/vision", { method: "PUT", body: json({ api_key }) }),
 };
+
+export const evidenceFile = (id: string) => `/api/evidence/${id}/file`;
+export const independentTemplate = (pid: string) => `/api/projects/${pid}/independent-template.csv`;
 
 export const pageImage = (id: string, size: "full" | "thumb" = "full") => `/api/pages/${id}/image?size=${size}`;

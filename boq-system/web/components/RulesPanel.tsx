@@ -230,6 +230,8 @@ export function RulesPanel({
           </Select>
         </Field>
         <Switch checked={s.include_external} onChange={(v) => onChange({ include_external: v })} label={t.includeExternal} />
+        <Switch checked={!!s.include_mechanical} onChange={(v) => onChange({ include_mechanical: v })} label={t.includeMechanical} />
+        <Switch checked={!!s.strict_validation} onChange={(v) => onChange({ strict_validation: v })} label={t.strictValidation} />
       </Section>
 
       <Section title={t.wetRules}>

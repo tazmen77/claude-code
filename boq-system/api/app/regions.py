@@ -13,6 +13,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+CHROMA_MIN = 70          # max-min of R,G,B above this is a coloured (annotation) stroke
+THIN_COLOUR_PT = 2.0     # coloured strokes thinner than this (page points) are dropped from the wall mask
+
 # dilation radii in page points (doors up to ~1.2 m at 1:100 / 0.6 m at 1:50 get bridged)
 DILATE_STEPS_PT = (0, 0.7, 1.5, 2.5, 4, 6, 9, 13, 17, 22)
 
@@ -27,15 +30,27 @@ class Region:
     touches_border: bool
 
 
-@lru_cache(maxsize=8)
-def _wall_mask(img_path: str, mtime: float, words_key: tuple, px_per_unit: float) -> np.ndarray:
-    img = cv2.imread(img_path, cv2.IMREAD_GRAYSCALE)
-    if img is None:
+@lru_cache(maxsize=12)
+def _wall_mask(img_path: str, mtime: float, words_key: tuple, px_per_unit: float,
+               drop_colour: bool = False) -> np.ndarray:
+    color = cv2.imread(img_path, cv2.IMREAD_COLOR)
+    if color is None:
         raise FileNotFoundError(img_path)
+    img = cv2.cvtColor(color, cv2.COLOR_BGR2GRAY)
     # adaptive-ish threshold: anything clearly darker than paper is ink
     otsu_val, _ = cv2.threshold(img, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     thr = max(min(otsu_val, 215), 120)
     ink = (img < thr).astype(np.uint8) * 255
+    # drop_colour: thin saturated-colour strokes are usually annotation (dimension lines, grids, section
+    # lines, finish tags); thick coloured fills are kept. Without it, rooms on sets with coloured dimensions
+    # stop at the dimension lines drawn inside them (RC5 check on project 2709). Some sets draw a wall face
+    # as a coloured boundary line, so detection tries both masks per room (detect.py).
+    c16 = color.astype(np.int16)
+    chroma = ((c16.max(axis=2) - c16.min(axis=2)) > CHROMA_MIN).astype(np.uint8)
+    if drop_colour and chroma.any():
+        k = max(3, int(round(THIN_COLOUR_PT * px_per_unit)))
+        thick = cv2.morphologyEx(chroma, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (k, k)))
+        ink[(chroma > 0) & (thick == 0)] = 0
     # erase text (labels inside rooms would otherwise block the fill) — but only glyph-sized ink:
     # strokes that extend well beyond the word box (walls a label overlaps) are kept.
     if words_key:
@@ -63,9 +78,9 @@ def _wall_mask(img_path: str, mtime: float, words_key: tuple, px_per_unit: float
     return ink
 
 
-def wall_mask(img_path: Path, words: list, px_per_unit: float) -> np.ndarray:
+def wall_mask(img_path: Path, words: list, px_per_unit: float, drop_colour: bool = False) -> np.ndarray:
     key = tuple(tuple(w[:4]) for w in words)
-    return _wall_mask(str(img_path), img_path.stat().st_mtime, key, px_per_unit)
+    return _wall_mask(str(img_path), img_path.stat().st_mtime, key, px_per_unit, drop_colour)
 
 
 class MaskSet:

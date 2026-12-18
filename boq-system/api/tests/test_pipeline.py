@@ -373,3 +373,162 @@ def test_label_area_never_negative():
     k = _kitchen(page["id"])
     kq = client.patch(f"/api/rooms/{k['id']}", json={"area_source": "label", "deduction_m2": 100}).json()["qty"]
     assert kq["source"] == "label" and kq["area_m2"] == 0
+
+
+def test_divider_geometry():
+    from app import shares
+    rect = [[0, 0], [100, 0], [100, 40], [0, 40]]
+    g = shares.split(rect, [40, 0, 40, 100], [[10, 20], [90, 20]])
+    assert g["area_ratio"] == pytest.approx(0.4)
+    a0, a1 = shares.share_areas(39.997, g["area_ratio"])
+    assert a0 == pytest.approx(15.999) and a0 + a1 == pytest.approx(39.997)   # residual: never more than the whole
+    # wall length per share leaves out the divider: 40 + 40 + 40 and 60 + 40 + 60 of the 280 outline
+    assert g["wall_ratio"][0] == pytest.approx(120 / 280) and g["wall_ratio"][1] == pytest.approx(160 / 280)
+    # markers must sit on opposite sides; a marker on the line is refused
+    with pytest.raises(shares.SplitError):
+        shares.split(rect, [40, 0, 40, 100], [[10, 20], [20, 20]])
+    with pytest.raises(shares.SplitError):
+        shares.split(rect, [40, 0, 40, 100], [[40, 20], [90, 20]])
+    with pytest.raises(shares.SplitError):
+        shares.split(rect, [40, 0, 40, 0], [[10, 20], [90, 20]])
+    # L footprint 10.6 x 7.0 less 2.2 x 3.0 (RC5 reference, 67.600 m2), divided along x = 5 m
+    L = [[0, 0], [10.6, 0], [10.6, 7.0], [2.2, 7.0], [2.2, 4.0], [0, 4.0]]
+    g = shares.split(L, [5 / 10.6 * 100, 0, 5 / 10.6 * 100, 100], [[1, 1], [9, 1]])
+    a0, a1 = shares.share_areas(67.6, g["area_ratio"])
+    assert a0 == pytest.approx(2.2 * 4.0 + 2.8 * 7.0, abs=0.001) and a0 + a1 == pytest.approx(67.6)
+    assert shares.proposed_line(rect, [10, 20], [90, 20]) == [50.0, 0.0, 50.0, 100.0]
+
+
+def test_divided_floor_prices_shares_without_double_counting():
+    p, page, _ = _project_with_plan(finishes=True)
+    client.patch(f"/api/projects/{p['id']}", json={"settings": {"ceiling_height_m": 3.0}})
+    client.post(f"/api/pages/{page['id']}/detect", json={})
+    k = _kitchen(page["id"])
+    before = {i["key"]: i["qty"] for i in client.get(f"/api/projects/{p['id']}/boq").json()["items"]}
+    bad = client.patch(f"/api/rooms/{k['id']}", json={"split": {"line": [50, 0, 50, 0]}})
+    assert bad.status_code == 422
+    r = client.patch(f"/api/rooms/{k['id']}", json={"split": {
+        "line": [50, 0, 50, 100], "source": "client instruction 12",
+        "shares": [{"name": "KITCHEN", "finishes": {"floor": "F-2", "wall": "W-3", "ceiling": "C-1"}},
+                   {"name": "DINING", "category": "dry", "finishes": {"floor": "F-2", "wall": "W-1", "ceiling": "C-1"}}]}})
+    assert r.status_code == 200, r.text
+    rj = r.json()
+    sh = rj["qty"]["shares"]
+    assert len(sh) == 2 and not rj["split"]["estimated"] and rj["split_line"]
+    assert sh[0]["area_m2"] + sh[1]["area_m2"] == pytest.approx(rj["qty"]["area_m2"], abs=0.002)
+    # the divider is not a wall: share wall lengths add up to less than the room perimeter... by the cut only
+    assert sh[0]["wall_length_m"] + sh[1]["wall_length_m"] == pytest.approx(rj["qty"]["perimeter_m"], abs=0.02)
+    after = {i["key"]: i["qty"] for i in client.get(f"/api/projects/{p['id']}/boq").json()["items"]}
+    assert after["FL:F-2"] == pytest.approx(before["FL:F-2"], abs=0.01)          # floor once, whole footprint
+    assert after["CL:C-1"] == pytest.approx(before["CL:C-1"], abs=0.01)
+    assert after["WP:W-1"] > before.get("WP:W-1", 0)                               # dining walls now W-1
+    assert after["WT:W-3"] < before["WT:W-3"]                                      # band only on the kitchen share
+    r = client.patch(f"/api/rooms/{k['id']}", json={"clear_split": True}).json()
+    assert r["split"] is None and r["qty"]["shares"] == []
+
+
+def _pdf(pages: int = 2, encrypt: bool = False) -> bytes:
+    import pymupdf
+    doc = pymupdf.open()
+    for i in range(pages):
+        doc.new_page().insert_text((72, 72), f"Evidence page {i + 1}")
+    if encrypt:
+        return doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_AES_256, owner_pw="o", user_pw="u")
+    return doc.tobytes()
+
+
+def _submit(pid, data, **form):
+    f = {"page": "1", "reference": "AR103 rev C, grid B-C", "reviewer": "A. Engineer", "declaration": "true",
+         "kind": "document"}
+    f.update({k: str(v) for k, v in form.items()})
+    return client.post(f"/api/projects/{pid}/evidence", data=f, files={"file": ("ev.pdf", data, "application/pdf")})
+
+
+def test_evidence_documents_are_checked_hashed_and_kept():
+    import hashlib
+    p = client.post("/api/projects", json={"name": "Evidence"}).json()
+    good = _pdf(2)
+    assert _submit(p["id"], b"not a pdf").status_code == 422
+    assert _submit(p["id"], good, page=3).status_code == 422                 # 1-based page must exist
+    assert _submit(p["id"], good, page=0).status_code == 422
+    assert _submit(p["id"], _pdf(1, encrypt=True)).status_code == 422       # encrypted
+    assert _submit(p["id"], good, declaration="false").status_code == 422
+    assert _submit(p["id"], good, reference=" ").status_code == 422
+    r1 = _submit(p["id"], good, subject="room:x", page=2)
+    assert r1.status_code == 200, r1.text
+    e1 = r1.json()
+    assert e1["sha256"] == hashlib.sha256(good).hexdigest() and e1["current"]
+    got = client.get(f"/api/evidence/{e1['id']}/file")
+    assert got.status_code == 200 and got.content == good
+    _submit(p["id"], _pdf(1), subject="room:x")
+    subs = client.get(f"/api/projects/{p['id']}/evidence").json()["submissions"]
+    assert [s["current"] for s in subs] == [False, True]                    # history kept, latest is current
+
+
+def test_steel_and_route_checks():
+    import math
+    p = client.post("/api/projects", json={"name": "Checks"}).json()
+    r = _submit(p["id"], _pdf(), kind="steel", subject="C2 upper roof", inputs="12,16,3.5\n4,12,3.5")
+    assert r.status_code == 200, r.text
+    kg = 12 * math.pi * 0.008 ** 2 * 7850 * 3.5 + 4 * math.pi * 0.006 ** 2 * 7850 * 3.5
+    assert r.json()["result"]["kg"] == pytest.approx(kg, abs=0.001) and r.json()["subject"] == "steel:C2 upper roof"
+    assert _submit(p["id"], _pdf(), kind="steel", subject="C2", inputs="12,16").status_code == 422
+    # routes: horizontal 3 m then 4 m drop is 7 m; one sloped leg 3,-4 is 5 m
+    rt = client.post(f"/api/projects/{p['id']}/routes", json={"line_id": "GF-L1", "service": "electrical",
+                                                                "size": "2.5 mm2", "legs": "3,0\n0,-4"}).json()
+    assert rt["net_m"] == pytest.approx(7.0)
+    assert client.post(f"/api/projects/{p['id']}/routes", json={"line_id": "AC-1", "service": "mechanical",
+                                                                 "legs": "1,0"}).status_code == 422
+    assert _submit(p["id"], _pdf(), kind="route", subject="NOPE", inputs="1,0").status_code == 422
+    ev = _submit(p["id"], _pdf(), kind="route", subject="GF-L1", inputs="3,-4").json()
+    assert ev["result"] == {"submitted_net_m": 5.0, "provisional_net_m": 7.0, "delta_m": -2.0}
+    assert ev["comparison_valid"]
+    client.post(f"/api/projects/{p['id']}/routes", json={"line_id": "GF-L1", "service": "electrical", "legs": "4,0"})
+    subs = client.get(f"/api/projects/{p['id']}/evidence").json()["submissions"]
+    assert not next(s for s in subs if s["kind"] == "route")["comparison_valid"]   # plan changed: compare again
+
+
+def test_independent_reconciliation_and_qs_signoff():
+    import csv
+    import io as _io
+    p, page, _ = _project_with_plan(finishes=True)
+    pid = p["id"]
+    client.patch(f"/api/projects/{pid}", json={"settings": {"ceiling_height_m": 3.0}})
+    client.post(f"/api/pages/{page['id']}/detect", json={})
+    tpl = client.get(f"/api/projects/{pid}/independent-template.csv").text
+    rows = list(csv.DictReader(_io.StringIO(tpl)))
+    assert rows and all(r["independent_qty"] == "" for r in rows)          # blind: no app quantities
+    items = {i["key"]: i["qty"] for i in client.get(f"/api/projects/{pid}/boq").json()["items"]}
+
+    def upload(qty_for, reviewer="Q. Surveyor", drop=None):
+        buf = _io.StringIO()
+        w = csv.DictWriter(buf, fieldnames=list(rows[0].keys()))
+        w.writeheader()
+        for r in rows:
+            if r["code"] == drop:
+                continue
+            w.writerow({**r, "independent_qty": qty_for(r["code"]), "drawing_page_ref": "AR103 p.3"})
+        return client.post(f"/api/projects/{pid}/reconcile", data={"reviewer": reviewer, "document_id": "IND-001",
+                                                                   "scope": "Internal finishes"},
+                           files={"file": ("ind.csv", buf.getvalue().encode(), "text/csv")}).json()
+
+    first = next(iter(items))
+    res = upload(lambda c: items[c] * (1.03 if c == first else 1.0))
+    assert res["signoff"]["status"] == "mismatch"
+    assert next(r for r in res["reconciliation"]["rows"] if r["code"] == first)["status"] == "mismatch"
+    res = upload(lambda c: items[c], drop=first)
+    assert next(r for r in res["reconciliation"]["rows"] if r["code"] == first)["status"] == "missing"
+    res = upload(lambda c: items[c] * 1.015)                                # inside the 2 % threshold
+    assert res["signoff"]["status"] == "reconciled"
+    assert _submit(pid, _pdf(), kind="qs_signoff", reviewer="Someone Else").status_code == 422
+    ok = _submit(pid, _pdf(), kind="qs_signoff", reviewer="Q. Surveyor")
+    assert ok.status_code == 200, ok.text
+    assert client.get(f"/api/projects/{pid}/evidence").json()["signoff"]["status"] == "signed"
+    client.patch(f"/api/projects/{pid}", json={"settings": {"strict_validation": True}})
+    assert client.get(f"/api/projects/{pid}/export.xlsx").status_code == 200
+    client.patch(f"/api/projects/{pid}", json={"settings": {"ceiling_height_m": 3.2}})   # quantities change
+    assert client.get(f"/api/projects/{pid}/evidence").json()["signoff"]["status"] == "stale"
+    assert client.get(f"/api/projects/{pid}/export.xlsx").status_code == 409
+    assert client.get(f"/api/projects/{pid}/export.pdf").status_code == 409
+    client.patch(f"/api/projects/{pid}", json={"settings": {"strict_validation": False}})
+    assert client.get(f"/api/projects/{pid}/export.xlsx").status_code == 200

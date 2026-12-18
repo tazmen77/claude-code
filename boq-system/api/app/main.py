@@ -6,13 +6,14 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from . import detect, exports, ingest, regions, vision
-from .db import DATA_DIR, AppSetting, Drawing, Page, Project, Room, SessionLocal, _id, init_db
+from . import detect, evidence, exports, ingest, regions, shares, vision
+from .db import (DATA_DIR, AppSetting, Drawing, Evidence, Page, Project, Reconciliation, Room, Route, SessionLocal,
+                 _id, init_db)
 from .quantities import build_boq, compute_room
 from .rules import DEFAULT_SETTINGS, classify, merged_settings
 
@@ -58,6 +59,7 @@ def room_json(r: Room, page: Page, settings: dict) -> dict:
         "deduction_m2": r.deduction_m2, "finishes": r.finishes or {}, "finishes_source": r.finishes_source or "",
         "counter_length_m": r.counter_length_m, "counter_auto_m": r.counter_auto_m,
         "counter_runs": r.counter_runs or [],
+        "split": r.split, "split_line": _split_line(r),
         "source": r.source, "confidence": r.confidence, "reviewed": r.reviewed,
         "notes": r.notes,
         "qty": {"area_m2": q.area_m2, "perimeter_m": q.perimeter_m, "source": q.area_source,
@@ -65,8 +67,20 @@ def room_json(r: Room, page: Page, settings: dict) -> dict:
                 "ceiling_m2": q.ceiling_m2, "waterproof_m2": q.waterproof_m2, "doors": q.doors,
                 "counter_band": q.counter_band, "counter_assumed": q.counter_assumed,
                 "counter_source": q.counter_source, "counter_m": q.counter_length_m,
+                "shares": q.shares, "split_error": q.split_error,
                 "height_m": q.height_m},
     }
+
+
+def _split_line(r: Room) -> list | None:
+    """Divider endpoints in page units for the plan overlay."""
+    sp = r.split or {}
+    if not sp.get("line") or not r.polygon:
+        return None
+    try:
+        return [list(p) for p in shares.line_points(r.polygon, sp["line"])]
+    except shares.SplitError:
+        return None
 
 
 def page_json(p: Page, with_rooms: bool = False, settings: dict | None = None) -> dict:
@@ -191,6 +205,7 @@ def delete_project(pid: str, db: Session = Depends(get_db)):
         for pg in d.pages:
             ingest.remove_page_files(DATA_DIR, pg.id)
         Path(d.stored_path).unlink(missing_ok=True)
+    shutil.rmtree(DATA_DIR / "evidence" / p.id, ignore_errors=True)
     db.delete(p)
     return {"ok": True}
 
@@ -458,6 +473,8 @@ class RoomPatch(BaseModel):
     counter_length_m: float | None = None
     clear_counter: bool | None = None
     measure_counter: bool | None = None
+    split: dict | None = None
+    clear_split: bool | None = None
     name: str | None = None
     category: str | None = None
     polygon: list[list[float]] | None = None
@@ -474,6 +491,45 @@ class RoomPatch(BaseModel):
 
 
 CATS = {"wet", "kitchen", "dry", "external", "excluded"}
+
+
+def _clean_split(r: Room, sp: dict, s: dict) -> dict:
+    """Validate a divider set by the user: straight line in % of the enclosing rectangle that separates the
+    two room markers. A user divider is no longer an estimate; it carries the transition source."""
+    cur = r.split or {}
+    line = sp.get("line", cur.get("line"))
+    markers = sp.get("markers") or cur.get("markers")
+    parts = r.name.split(" / ")
+    if not markers and r.polygon:
+        # the two room labels when both are on the sheet, else the quarter points of the outline
+        labels = (r.page.analysis or {}).get("labels", []) if r.page else []
+        found = [next((lb["pos"] for lb in labels if lb["name"] == p and lb.get("pos")), None) for p in parts]
+        if len(found) == 2 and all(found):
+            markers = [list(found[0]), list(found[1])]
+        else:
+            x0, y0, x1, y1 = shares.bbox(r.polygon)
+            markers = [[x0 + (x1 - x0) * 0.25, (y0 + y1) / 2], [x0 + (x1 - x0) * 0.75, (y0 + y1) / 2]]
+    old_sh = cur.get("shares") or [{}, {}]
+    new_sh = sp.get("shares") or old_sh
+    if len(new_sh) != 2:
+        raise HTTPException(400, "a divided floor has exactly two shares")
+    out_sh = []
+    for i, sh in enumerate(new_sh):
+        base = old_sh[i] if i < len(old_sh) else {}
+        name = str(sh.get("name") or base.get("name") or (parts[i] if len(parts) == 2 else f"{r.name} ({i + 1})"))
+        cat = sh.get("category") or base.get("category") or classify(name, s["rules"])[0]
+        if cat not in CATS:
+            raise HTTPException(400, "bad category")
+        fin = sh.get("finishes", base.get("finishes")) or {}
+        fin = {k: str(v).strip().upper() for k, v in fin.items() if k in ("floor", "wall", "ceiling", "skirting") and v}
+        out_sh.append({"name": name.strip(), "category": cat, "finishes": fin})
+    try:
+        line = [float(v) for v in (line or [])]
+        shares.split(r.polygon or [], line, markers)
+    except (shares.SplitError, TypeError, ValueError) as e:
+        raise HTTPException(422, f"Divider not usable: {e}") from e
+    return {"line": line, "markers": markers, "shares": out_sh, "estimated": False,
+            "source": str(sp.get("source") or cur.get("source") or "set by hand").strip()}
 
 
 @app.post("/api/pages/{page_id}/rooms")
@@ -530,6 +586,10 @@ def patch_room(room_id: str, body: RoomPatch, db: Session = Depends(get_db)):
         r.counter_length_m = body.counter_length_m
     if body.clear_counter:
         r.counter_length_m = None
+    if body.split is not None:
+        r.split = _clean_split(r, body.split, s)
+    if body.clear_split:
+        r.split = None
     schedule = pg.drawing.project.finishes or {}
     outline_changed = body.polygon is not None or body.category is not None or body.finishes is not None
     if body.measure_counter or (outline_changed and detect.needs_counter(r, schedule)):
@@ -583,7 +643,8 @@ def _fname(p: Project, lang: str, ext: str) -> str:
 @app.get("/api/projects/{pid}/export.xlsx")
 def export_xlsx(pid: str, lang: str = "en", db: Session = Depends(get_db)):
     p = _get(db, Project, pid)
-    data = exports.build_xlsx(p, build_boq(p, lang if lang in ("en", "ar") else "en"))
+    _strict_gate(p)
+    data = exports.build_xlsx(p, build_boq(p, lang if lang in ("en", "ar") else "en"), _evidence_rows(p))
     return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f'attachment; filename="{_fname(p, lang, "xlsx")}"'})
 
@@ -591,9 +652,247 @@ def export_xlsx(pid: str, lang: str = "en", db: Session = Depends(get_db)):
 @app.get("/api/projects/{pid}/export.pdf")
 def export_pdf(pid: str, lang: str = "en", db: Session = Depends(get_db)):
     p = _get(db, Project, pid)
+    _strict_gate(p)
     data = exports.build_pdf(p, build_boq(p, lang if lang in ("en", "ar") else "en"))
     return Response(data, media_type="application/pdf",
                     headers={"Content-Disposition": f'attachment; filename="{_fname(p, lang, "pdf")}"'})
+
+
+# ----------------------------------------------------------------------------- evidence review (RC5)
+def _snapshot(p: Project) -> list[dict]:
+    return evidence.snapshot(build_boq(p, "en")["items"])
+
+
+def _current(rows: list[Evidence]) -> set[str]:
+    """Current = the latest submission for the same subject (not acceptance)."""
+    latest: dict[str, Evidence] = {}
+    for e in rows:
+        latest[e.subject] = e
+    return {e.id for e in latest.values()}
+
+
+def signoff_status(p: Project) -> dict:
+    fp = evidence.fingerprint(_snapshot(p))
+    rec = p.reconciliations[-1] if p.reconciliations else None
+    out = {"status": "none", "fingerprint": fp, "reconciliation": None, "signoff": None}
+    if rec is None:
+        return out
+    out["reconciliation"] = _rec_json(rec)
+    if not rec.complete:
+        out["status"] = "mismatch"
+        return out
+    if rec.fingerprint != fp:
+        out["status"] = "stale"     # the BOQ changed after the comparison: reconcile again
+        return out
+    qs = [e for e in p.evidence if e.kind == "qs_signoff"]
+    last = qs[-1] if qs else None
+    if last and last.inputs.get("reconciliation_id") == rec.id and last.inputs.get("fingerprint") == fp \
+            and last.inputs.get("csv_sha256") == rec.csv_sha256 and last.reviewer == rec.reviewer:
+        out["status"], out["signoff"] = "signed", _ev_json(last, {last.id})
+    else:
+        out["status"] = "reconciled"
+    return out
+
+
+def _strict_gate(p: Project) -> None:
+    if merged_settings(p.settings).get("strict_validation") and signoff_status(p)["status"] != "signed":
+        raise HTTPException(409, "Strict validation is on: reconcile the BOQ with an independent measurement "
+                                 "and attach the QS sign-off before exporting")
+
+
+def _ev_json(e: Evidence, current: set[str], routes: dict | None = None) -> dict:
+    d = {"id": e.id, "subject": e.subject, "kind": e.kind, "filename": e.filename, "sha256": e.sha256,
+         "size": e.size, "page": e.page, "reference": e.reference, "reviewer": e.reviewer,
+         "declaration": e.declaration, "inputs": e.inputs or {}, "result": e.result or {},
+         "created_at": e.created_at.isoformat(), "current": e.id in current}
+    if e.kind == "route" and routes is not None:
+        rt = routes.get((e.inputs or {}).get("line_id"))
+        # changing the saved plan invalidates the comparison
+        d["comparison_valid"] = bool(rt) and evidence.legs_fingerprint(rt.legs) == (e.inputs or {}).get("provisional_fp")
+    return d
+
+
+def _rec_json(r: Reconciliation) -> dict:
+    return {"id": r.id, "reviewer": r.reviewer, "document_id": r.document_id, "scope": r.scope,
+            "csv_sha256": r.csv_sha256, "fingerprint": r.fingerprint, "complete": r.complete, "rows": r.rows,
+            "created_at": r.created_at.isoformat()}
+
+
+def _route_json(r: Route) -> dict:
+    return {"id": r.id, "line_id": r.line_id, "service": r.service, "size": r.size, "location": r.location,
+            "legs": r.legs, "net_m": round(evidence.route_net(r.legs), 3) if r.legs else 0.0,
+            "updated_at": (r.updated_at or r.created_at).isoformat()}
+
+
+def _evidence_rows(p: Project) -> list[dict]:
+    cur = _current(p.evidence)
+    routes = {r.line_id: r for r in p.routes}
+    return [_ev_json(e, cur, routes) for e in p.evidence]
+
+
+@app.get("/api/projects/{pid}/evidence")
+def list_evidence(pid: str, db: Session = Depends(get_db)):
+    p = _get(db, Project, pid)
+    return {"submissions": _evidence_rows(p), "routes": [_route_json(r) for r in p.routes],
+            "signoff": signoff_status(p), "reconciliations": [_rec_json(r) for r in p.reconciliations]}
+
+
+@app.post("/api/projects/{pid}/evidence")
+def add_evidence(pid: str, file: UploadFile = File(...), subject: str = Form(""), kind: str = Form("document"),
+                 page: int = Form(...), reference: str = Form(...), reviewer: str = Form(...),
+                 declaration: bool = Form(False), inputs: str = Form(""), db: Session = Depends(get_db)):
+    p = _get(db, Project, pid)
+    s = merged_settings(p.settings)
+    kind = kind.strip()
+    if kind not in ("document", "steel", "route", "qs_signoff"):
+        raise HTTPException(400, "unknown evidence kind")
+    reference, reviewer, subject = reference.strip(), reviewer.strip(), subject.strip()
+    if not reference:
+        raise HTTPException(422, "Reference is required: document, revision and exact location")
+    if not reviewer:
+        raise HTTPException(422, "Reviewer is required")
+    if not declaration:
+        raise HTTPException(422, "Tick the declaration: the PDF is a trusted copy of the controlling document")
+    data = file.file.read(evidence.MAX_PDF_BYTES + 1)
+    try:
+        evidence.check_pdf(data, page)
+    except evidence.EvidenceError as e:
+        raise HTTPException(422, str(e)) from e
+    stored_inputs: dict = {}
+    result: dict = {}
+    try:
+        if kind == "steel":
+            if not subject:
+                raise HTTPException(422, "Name the member, e.g. C2 upper roof")
+            subject = f"steel:{subject}"
+            stored_inputs = {"groups": inputs}
+            result = evidence.steel_result(inputs)
+        elif kind == "route":
+            rt = next((r for r in p.routes if r.line_id == subject), None)
+            if rt is None:
+                raise HTTPException(422, "Save the provisional route for this line ID first")
+            legs = evidence.parse_legs(inputs)
+            sub, prov = evidence.route_net(legs), evidence.route_net(rt.legs)
+            stored_inputs = {"line_id": rt.line_id, "legs": legs, "provisional_fp": evidence.legs_fingerprint(rt.legs)}
+            result = {"submitted_net_m": round(sub, 3), "provisional_net_m": round(prov, 3),
+                      "delta_m": round(sub - prov, 3)}
+            subject = f"route:{rt.line_id}"
+        elif kind == "qs_signoff":
+            st = signoff_status(p)
+            rec = p.reconciliations[-1] if p.reconciliations else None
+            if st["status"] not in ("reconciled", "signed") or rec is None:
+                raise HTTPException(409, "QS sign-off needs a complete match with the current BOQ first "
+                                         f"(reconciliation status: {st['status']})")
+            if reviewer != rec.reviewer:
+                raise HTTPException(422, f"Use the same reviewer name as the reconciliation: {rec.reviewer}")
+            subject = "qs"
+            stored_inputs = {"reconciliation_id": rec.id, "fingerprint": st["fingerprint"],
+                             "csv_sha256": rec.csv_sha256}
+        else:
+            subject = subject or "general"
+    except evidence.EvidenceError as e:
+        raise HTTPException(422, str(e)) from e
+    if kind == "route" and not s.get("include_mechanical"):
+        rt = next(r for r in p.routes if f"route:{r.line_id}" == subject)
+        if rt.service == "mechanical":
+            raise HTTPException(422, "Mechanical is off for this project (Rules)")
+    ev = Evidence(project_id=p.id, subject=subject, kind=kind, filename=Path(file.filename or "evidence.pdf").name,
+                  stored_path="", sha256=evidence.sha256(data), size=len(data), page=page, reference=reference,
+                  reviewer=reviewer, declaration=True, inputs=stored_inputs, result=result)
+    db.add(ev)
+    db.flush()
+    d = DATA_DIR / "evidence" / p.id
+    d.mkdir(parents=True, exist_ok=True)
+    dest = d / f"{ev.id}.pdf"
+    dest.write_bytes(data)
+    ev.stored_path = str(dest)
+    db.flush()
+    db.refresh(p)
+    return _ev_json(ev, _current(p.evidence), {r.line_id: r for r in p.routes})
+
+
+@app.get("/api/evidence/{eid}/file")
+def evidence_file(eid: str, db: Session = Depends(get_db)):
+    e = _get(db, Evidence, eid)
+    f = Path(e.stored_path)
+    if not f.exists() or evidence.sha256(f.read_bytes()) != e.sha256:
+        raise HTTPException(410, "The stored file is missing or does not match its recorded SHA-256")
+    return FileResponse(f, media_type="application/pdf", filename=e.filename)
+
+
+@app.get("/api/projects/{pid}/independent-template.csv")
+def independent_template(pid: str, db: Session = Depends(get_db)):
+    p = _get(db, Project, pid)
+    data = evidence.blank_template(_snapshot(p))
+    return Response(data, media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="{_fname(p, "en", "csv").replace(".csv", "-independent-blank.csv")}"'})
+
+
+@app.post("/api/projects/{pid}/reconcile")
+def reconcile(pid: str, file: UploadFile = File(...), reviewer: str = Form(...), document_id: str = Form(...),
+              scope: str = Form(...), db: Session = Depends(get_db)):
+    p = _get(db, Project, pid)
+    reviewer, document_id, scope = reviewer.strip(), document_id.strip(), scope.strip()
+    if not (reviewer and document_id and scope):
+        raise HTTPException(422, "Reviewer, document ID and scope are required")
+    raw = file.file.read(5 * 1024 * 1024 + 1)
+    if len(raw) > 5 * 1024 * 1024:
+        raise HTTPException(422, "The CSV is larger than 5 MB")
+    try:
+        text = raw.decode("utf-8-sig")
+        ind = evidence.parse_independent(text)
+    except UnicodeDecodeError as e:
+        raise HTTPException(422, "The CSV must be UTF-8 text") from e
+    except evidence.EvidenceError as e:
+        raise HTTPException(422, str(e)) from e
+    snap = _snapshot(p)
+    rows, complete = evidence.compare(snap, ind)
+    rec = Reconciliation(project_id=p.id, reviewer=reviewer, document_id=document_id, scope=scope,
+                         csv_sha256=evidence.sha256(raw), fingerprint=evidence.fingerprint(snap),
+                         complete=complete, rows=rows)
+    db.add(rec)
+    db.flush()
+    db.refresh(p)
+    return {"reconciliation": _rec_json(rec), "signoff": signoff_status(p)}
+
+
+class RouteIn(BaseModel):
+    line_id: str
+    service: str = "electrical"
+    size: str = ""
+    location: str = ""
+    legs: str | list = ""
+
+
+@app.post("/api/projects/{pid}/routes")
+def save_route(pid: str, body: RouteIn, db: Session = Depends(get_db)):
+    """Save (or replace) the provisional route of one circuit / line ID."""
+    p = _get(db, Project, pid)
+    s = merged_settings(p.settings)
+    line_id = body.line_id.strip()
+    if not line_id:
+        raise HTTPException(422, "Line or circuit ID is required")
+    if body.service not in evidence.SERVICES:
+        raise HTTPException(422, "Service must be electrical, plumbing or mechanical")
+    if body.service == "mechanical" and not s.get("include_mechanical"):
+        raise HTTPException(422, "Mechanical is off for this project (Rules)")
+    try:
+        legs = evidence.parse_legs(body.legs)
+    except evidence.EvidenceError as e:
+        raise HTTPException(422, str(e)) from e
+    rt = next((r for r in p.routes if r.line_id == line_id), None)
+    if rt is None:
+        rt = Route(project_id=p.id, line_id=line_id)
+        db.add(rt)
+    rt.service, rt.size, rt.location, rt.legs = body.service, body.size.strip(), body.location.strip(), legs
+    db.flush()
+    return _route_json(rt)
+
+
+@app.delete("/api/routes/{rid}")
+def delete_route(rid: str, db: Session = Depends(get_db)):
+    db.delete(_get(db, Route, rid))
+    return {"ok": True}
 
 
 # ----------------------------------------------------------------------------- app settings

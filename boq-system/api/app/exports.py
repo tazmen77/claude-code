@@ -31,7 +31,7 @@ def _codes(room: dict) -> str:
 
 
 # ----------------------------------------------------------------------------- Excel
-def build_xlsx(project, boq: dict) -> bytes:
+def build_xlsx(project, boq: dict, evidence_rows: list | None = None) -> bytes:
     lang = boq["lang"]
     tr = T[lang]
     rtl = lang == "ar"
@@ -183,6 +183,26 @@ def build_xlsx(project, boq: dict) -> bytes:
     for a in boq["assumptions"]:
         asum.cell(row=r3, column=2, value="• " + a).alignment = align_main
         r3 += 1
+
+    # --- Evidence register: metadata only, never the PDFs themselves
+    if evidence_rows:
+        ev = wb.create_sheet(tr["evidence"])
+        if rtl:
+            ev.sheet_view.rightToLeft = True
+        cols = tr["evidence_cols"]
+        for i, h in enumerate(cols, start=1):
+            c = ev.cell(row=1, column=i, value=h)
+            c.font = Font(bold=True)
+            c.fill = PatternFill("solid", fgColor="E3ECFA")
+        for rr, e in enumerate(evidence_rows, start=2):
+            res = e.get("result") or {}
+            summary = "; ".join(f"{k} {v}" for k, v in res.items() if not isinstance(v, (list, dict)))
+            vals = [e["subject"], e["kind"], tr["yes"] if e["current"] else "", e["filename"], e["page"],
+                    e["reference"], e["reviewer"], e["sha256"], summary, e["created_at"][:19].replace("T", " ")]
+            for i, v in enumerate(vals, start=1):
+                ev.cell(row=rr, column=i, value=v)
+        for col, w in zip("ABCDEFGHIJ", (22, 12, 9, 28, 7, 40, 20, 66, 40, 20)):
+            ev.column_dimensions[col].width = w
 
     buf = io.BytesIO()
     wb.save(buf)

@@ -8,12 +8,13 @@ import { RoomDetail, RoomsList } from "@/components/RoomsPanel";
 import { RulesPanel } from "@/components/RulesPanel";
 import { SheetsPanel, UploadZone } from "@/components/SheetsPanel";
 import { Brand, LangToggle, VisionSettings } from "@/components/TopBar";
+import { EvidencePanel } from "@/components/EvidencePanel";
 import { Badge, Button, cx, Dialog, Field, IconButton, Input, NumberInput, Select, Spinner, Tabs, useToast } from "@/components/ui";
 import { type Tool, Viewer } from "@/components/Viewer";
 import { api, type Boq, type Category, type PageInfo, type Project, type Room, type Settings } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 
-type Tab = "rooms" | "rules" | "boq";
+type Tab = "rooms" | "rules" | "boq" | "evidence";
 
 export default function Workspace() {
   const { id } = useParams<{ id: string }>();
@@ -275,6 +276,7 @@ export default function Workspace() {
             { value: "rooms", label: t.tabs.rooms, badge: rooms.length ? <span className="num text-[11px] text-ink-3">{rooms.length}</span> : undefined },
             { value: "rules", label: t.tabs.rules, badge: project.settings.ceiling_height_m === null ? <span className="h-1.5 w-1.5 rounded-full bg-err" /> : undefined },
             { value: "boq", label: t.tabs.boq, badge: errorsCount ? <span className="h-1.5 w-1.5 rounded-full bg-warn" /> : undefined },
+            { value: "evidence", label: t.tabs.evidence },
           ]}
         />
       </div>
@@ -309,6 +311,15 @@ export default function Workspace() {
                 err(e);
               }
             }}
+          />
+        )}
+        {tab === "evidence" && (
+          <EvidencePanel
+            projectId={id}
+            settings={project.settings}
+            version={boq}
+            onError={err}
+            onDone={() => toast(t.saved, "ok")}
           />
         )}
         {tab === "boq" && (

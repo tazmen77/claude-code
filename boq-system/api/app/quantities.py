@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 
+from . import shares
 from .db import Page, Project, Room
 from .i18n import T
 from .rules import merged_settings
@@ -33,6 +34,9 @@ class RoomQty:
     counter_band: bool = False                         # wall finish is 'tiles above counter'
     counter_assumed: bool = False                      # ... and no counter length given (perimeter used)
     counter_source: str = ""                           # manual | drawing | assumed
+    shares: list = field(default_factory=list)         # priced shares of a divided shared floor
+    split_error: str = ""                              # divider set but not usable (why)
+    split_estimated: bool = False                      # divider proposed by the app, not confirmed
     contributions: dict = field(default_factory=dict)  # item key -> qty
 
 
@@ -67,8 +71,6 @@ def compute_room(room: Room, page: Page, s: dict, schedule: dict | None = None) 
     area, per, src = room_area_perimeter(room, page)
     H = room.height_m if room.height_m is not None else s.get("ceiling_height_m")
     doors = room.doors if room.doors is not None else int(s.get("default_doors_per_room") or 0)
-    dw, dh = float(s.get("door_width_m") or 0), float(s.get("door_height_m") or 0)
-    min_void = float(s.get("min_void_deduction_m2") or 0)
     rq = RoomQty(room.id, room.page_id, room.name, room.category, page.level or page.title, _r(area), _r(per),
                  H, doors, src)
     rq.finishes = dict(fin)
@@ -76,9 +78,70 @@ def compute_room(room: Room, page: Page, s: dict, schedule: dict | None = None) 
     rq.counter_source = "manual" if room.counter_length_m is not None else "drawing" if room.counter_auto_m is not None else ""
     if area is None or room.category == "excluded":
         return rq
-    cat = room.category
+    sp = room.split or {}
+    if sp.get("line") and sp.get("shares") and len(sp["shares"]) == 2:
+        try:
+            geo = shares.split(room.polygon or [], sp["line"], sp.get("markers") or [])
+        except shares.SplitError as e:
+            rq.split_error = str(e)
+        else:
+            _fill_shares(rq, room, sp, geo, area, per, H, doors, s, schedule)
+            rq.split_estimated = bool(sp.get("estimated"))
+            return rq
+    _fill(rq, area, per, rq.finishes, room.category, doors, H, s, schedule)
+    return rq
+
+
+def _fill_shares(rq: RoomQty, room: Room, sp: dict, geo: dict, area: float, per: float | None, H, doors,
+                 s: dict, schedule: dict) -> None:
+    """Two priced shares of one footprint: floor/ceiling areas split by the divider (the second share is the
+    residual), wall length per share without the divider. Totals equal the whole footprint exactly."""
+    a0, a1 = shares.share_areas(area, geo["area_ratio"])
+    wr = geo["wall_ratio"]
+    wsum = (wr[0] + wr[1]) or 1.0
+    counter_share = None
+    out = []
+    for i, sh in enumerate(sp["shares"]):
+        fin = {k: v for k, v in (sh.get("finishes") or {}).items() if v}
+        cat = sh.get("category") or room.category
+        wcode = fin.get("wall")
+        if counter_share is None and ((schedule.get(wcode) or {}).get("treatment") == "mixed" or cat == "kitchen"):
+            counter_share = i
+        parts = room.name.split(" / ")
+        name = sh.get("name") or (parts[i] if len(parts) == 2 else f"{room.name} ({i + 1})")
+        sq = RoomQty(rq.id, rq.page_id, name, cat, rq.level, (a0, a1)[i], _r(per * wr[i]) if per is not None else None, H,
+                     doors, rq.area_source)
+        sq.finishes = fin
+        if i == counter_share:
+            sq.counter_length_m, sq.counter_source = rq.counter_length_m, rq.counter_source
+        else:
+            sq.counter_length_m, sq.counter_source = None, ""
+        _fill(sq, (a0, a1)[i], per * wr[i] if per is not None else None, fin, cat, doors * wr[i] / wsum, H, s,
+              schedule)
+        out.append(sq)
+    for sq in out:
+        for k, q in sq.contributions.items():
+            rq.contributions[k] = rq.contributions.get(k, 0.0) + q
+        for k in ("wall_tile_m2", "wall_paint_m2", "skirting_m", "ceiling_m2", "waterproof_m2"):
+            v = getattr(sq, k)
+            if v is not None:
+                setattr(rq, k, _r((getattr(rq, k) or 0.0) + v))
+        rq.counter_band = rq.counter_band or sq.counter_band
+        if sq.counter_assumed:
+            rq.counter_assumed, rq.counter_source = True, "assumed"
+    rq.floor_item = out[0].floor_item
+    rq.shares = [{"name": sq.name, "category": sq.category, "finishes": sq.finishes, "area_m2": sq.area_m2,
+                  "wall_length_m": sq.perimeter_m, "wall_tile_m2": sq.wall_tile_m2,
+                  "wall_paint_m2": sq.wall_paint_m2, "skirting_m": _r(sq.skirting_m),
+                  "ceiling_m2": sq.ceiling_m2, "counter": sq.counter_band} for sq in out]
+
+
+def _fill(rq: RoomQty, area: float, per: float | None, fin: dict, cat: str, doors: float, H, s: dict,
+          schedule: dict) -> None:
+    dw, dh = float(s.get("door_width_m") or 0), float(s.get("door_height_m") or 0)
+    min_void = float(s.get("min_void_deduction_m2") or 0)
     if cat == "external" and not s.get("include_external"):
-        return rq
+        return
 
     door_open_len = doors * dw
 
@@ -95,7 +158,7 @@ def compute_room(room: Room, page: Page, s: dict, schedule: dict | None = None) 
         key = f"FL:{fin['floor']}" if fin.get("floor") else "F.1.4"
         c[key] = area
         rq.floor_item = key
-        return rq
+        return
 
     wet_floor = cat == "wet" or (cat == "kitchen" and s.get("kitchen_floor_as_wet"))
     if wet_floor and per is not None:
@@ -113,7 +176,7 @@ def compute_room(room: Room, page: Page, s: dict, schedule: dict | None = None) 
         _coded_walls_ceiling(rq, fin, schedule, cat, area, per, H, door_open_len, wall_area, s)
         for k in ("wall_tile_m2", "wall_paint_m2", "skirting_m", "ceiling_m2", "waterproof_m2"):
             setattr(rq, k, _r(getattr(rq, k)))
-        return rq
+        return
 
     tile_h = None
     tile_code = None
@@ -149,7 +212,6 @@ def compute_room(room: Room, page: Page, s: dict, schedule: dict | None = None) 
     c["F.5.1" if cat in ("wet", "kitchen") else "F.5.2"] = area
     for k in ("wall_tile_m2", "wall_paint_m2", "skirting_m", "ceiling_m2", "waterproof_m2"):
         setattr(rq, k, _r(getattr(rq, k)))
-    return rq
 
 
 def _coded_walls_ceiling(rq: RoomQty, fin: dict, schedule: dict, cat: str, area: float, per: float | None,
@@ -299,6 +361,16 @@ def build_boq(project: Project, lang: str = "en") -> dict:
         issues.append({"code": "counter_missing", "severity": "warning",
                        "text": tr["issues"]["counter_missing"].format(
                            n=len(no_counter), names=", ".join(rq.name for rq in no_counter[:6]))})
+    est = [rq for rq in rooms_out if rq.split_estimated]
+    if est:
+        issues.append({"code": "split_estimated", "severity": "warning",
+                       "text": tr["issues"]["split_estimated"].format(
+                           n=len(est), names=", ".join(rq.name for rq in est[:6]))})
+    bad = [rq for rq in rooms_out if rq.split_error]
+    if bad:
+        issues.append({"code": "split_invalid", "severity": "error",
+                       "text": tr["issues"]["split_invalid"].format(
+                           names=", ".join(f"{rq.name} ({rq.split_error})" for rq in bad[:6]))})
     if schedule:
         uncoded = [rq for rq in rooms_out
                    if rq.category in ("wet", "kitchen", "dry") and rq.area_m2 is not None and not rq.finishes]

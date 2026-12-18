@@ -6,11 +6,11 @@ from pathlib import Path
 
 from sqlalchemy.orm import Session
 
-from . import counters, regions, vision
+from . import counters, regions, shares, vision
 from .db import Page, Room
 from .ingest import PT_TO_MM, SCALE_RE, parse_dims
 from .finishes import assign_room_tags
-from .rules import classify
+from .rules import classify, merged_settings
 
 
 def page_image(data_dir: Path, page: Page) -> Path:
@@ -20,17 +20,48 @@ def page_image(data_dir: Path, page: Page) -> Path:
 _MASKS: dict = {}
 
 
-def get_mask(data_dir: Path, page: Page) -> regions.MaskSet:
+def get_mask(data_dir: Path, page: Page, drop_colour: bool = False, walls_only: bool = False,
+             cavities: bool = True) -> regions.MaskSet:
+    """Ink mask for room detection. walls_only keeps solid and hollow (double-line) walls only, dropping
+    furniture, fixtures, dimensions and other thin lines; it needs the page scale."""
     a = page.analysis or {}
     img = page_image(data_dir, page)
     boxes = a.get("words", []) + a.get("vision_boxes", [])
-    key = (str(img), img.stat().st_mtime, len(boxes))
+    mm = page.mm_per_unit if walls_only else None
+    key = (str(img), img.stat().st_mtime, len(boxes), drop_colour, round(mm, 4) if mm else None, cavities)
     if key not in _MASKS:
-        if len(_MASKS) > 6:
+        if len(_MASKS) > 8:
             _MASKS.clear()
-        _MASKS[key] = regions.MaskSet(regions.wall_mask(img, boxes, a.get("px_per_unit", 1.0)),
-                                      a.get("px_per_unit", 1.0))
+        ppu = a.get("px_per_unit", 1.0)
+        ink = regions.wall_mask(img, boxes, ppu, drop_colour or walls_only)
+        if walls_only:
+            ink = counters.solid_mask(ink, ppu, mm, fill_cavities=cavities)
+        _MASKS[key] = regions.MaskSet(ink, ppu)
     return _MASKS[key]
+
+
+def _region(masks: tuple, lb: dict, exp: float | None, min_area: float | None, others: list) -> regions.Region | None:
+    """Room outline from the full ink mask, or from a cleaner mask when that one is better: the mask without
+    thin coloured strokes (coloured dimension lines drawn inside a room cut it short) and the walls-only mask
+    (grey furniture, counters and fixture outlines do). A cleaner outline is trusted only when it stays
+    closed: no other room's label inside, not on the sheet edge, not wildly larger."""
+    full, *cleaner = masks
+    reg = regions.detect_region(full, tuple(lb["pos"]), exp, min_area)
+    for m in reversed([c for c in cleaner if c is not None]):   # walls-only first, then colour-free
+        alt = regions.detect_region(m, tuple(lb["pos"]), exp, min_area)
+        if alt is None or alt.touches_border:
+            continue
+        if any(regions.point_in_polygon(tuple(o), alt.polygon) for o in others):
+            continue
+        if reg is None:
+            return alt
+        if exp:
+            if abs(alt.area_units / exp - 1) < abs(reg.area_units / exp - 1):
+                return alt
+            continue
+        if reg.area_units * 0.98 <= alt.area_units <= reg.area_units * 4:
+            return alt
+    return reg
 
 
 def _sibling_scale(page: Page) -> float | None:
@@ -148,6 +179,20 @@ def detect_rooms(db: Session, data_dir: Path, page: Page, settings: dict, vision
         info["needs_vision_key"] = True
 
     mask = get_mask(data_dir, page)
+    masks = (mask, get_mask(data_dir, page, drop_colour=True) if page.has_text else None,
+             get_mask(data_dir, page, walls_only=True) if page.mm_per_unit else None,
+             get_mask(data_dir, page, walls_only=True, cavities=False) if page.mm_per_unit else None)
+    all_pos = [lb["pos"] for lb in labels if lb.get("pos")]
+
+    def masks_for():
+        # once the scale is known the walls-only mask can be built
+        if masks[2] is None and page.mm_per_unit:
+            return (masks[0], masks[1], get_mask(data_dir, page, walls_only=True),
+                    get_mask(data_dir, page, walls_only=True, cavities=False))
+        return masks
+
+    def others(lb):
+        return [p for p in all_pos if p is not lb.get("pos") and p != lb.get("pos")]
 
     # keep manual / reviewed rooms; replace previous automatic ones
     db.flush()
@@ -160,6 +205,8 @@ def detect_rooms(db: Session, data_dir: Path, page: Page, settings: dict, vision
             e = {k: getattr(r, k) for k in USER_FIELDS if getattr(r, k) not in (None, "", 0)}
             if r.finishes_source == "manual" and r.finishes:
                 e["finishes"], e["finishes_source"] = dict(r.finishes), "manual"
+            if r.split and not r.split.get("estimated"):
+                e["split"] = dict(r.split)
             if e:
                 carry[r.name.split(" / ")[0]] = e   # open-plan names are rebuilt from the first label
             db.delete(r)
@@ -174,7 +221,10 @@ def detect_rooms(db: Session, data_dir: Path, page: Page, settings: dict, vision
         exp = None
         if lb.get("dims_mm") and mm:
             exp = lb["dims_mm"][0] * lb["dims_mm"][1] / (mm * mm)
-        reg = regions.detect_region(mask, tuple(lb["pos"]), exp, _min_area(mm))
+        # rooms with printed sizes drive scale inference: until the scale is known, measure them on the full
+        # mask only, so a colour-free outline can't skew the scale
+        use = masks if (exp or not lb.get("dims_mm")) else (mask,)
+        reg = _region(use, lb, exp, _min_area(mm), others(lb))
         pending.append([lb, reg])
 
     # scale inference when not calibrated
@@ -210,7 +260,7 @@ def detect_rooms(db: Session, data_dir: Path, page: Page, settings: dict, vision
                 lb = item[0]
                 if lb.get("dims_mm"):
                     exp = lb["dims_mm"][0] * lb["dims_mm"][1] / (mm * mm)
-                    item[1] = regions.detect_region(mask, tuple(lb["pos"]), exp, _min_area(mm))
+                    item[1] = _region(masks_for(), lb, exp, _min_area(mm), others(lb))
 
     # no scale on this sheet: borrow it from a measured sibling of the same set and paper size
     if not page.mm_per_unit:
@@ -226,7 +276,7 @@ def detect_rooms(db: Session, data_dir: Path, page: Page, settings: dict, vision
                 lb = item[0]
                 if lb.get("dims_mm"):
                     exp = lb["dims_mm"][0] * lb["dims_mm"][1] / (mm * mm)
-                    item[1] = regions.detect_region(mask, tuple(lb["pos"]), exp, _min_area(mm))
+                    item[1] = _region(masks_for(), lb, exp, _min_area(mm), others(lb))
         info["scale_from_set"] = page.mm_per_unit
 
     created = 0
@@ -281,13 +331,53 @@ def apply_finish_tags(page: Page) -> int:
         return 0
     n = 0
     for r in page.rooms:
-        if r.finishes_source == "manual" or not r.label_pos:
+        if not r.label_pos:
+            continue
+        propose_split(page, r, tags)
+        if r.finishes_source == "manual":
             continue
         f = assign_room_tags(tags, r.label_pos, r.polygon, regions.point_in_polygon)
         if f:
             r.finishes, r.finishes_source = f, "tag"
             n += 1
     return n
+
+
+def propose_split(page: Page, room: Room, tags: list[dict]) -> None:
+    """Open-plan room holding two labels (RC5 §2): a continuous finish stays one whole footprint; when the
+    two labels carry different finish codes, propose an estimated straight divider halfway between them.
+    A divider the user set or confirmed is never replaced."""
+    if room.split and not room.split.get("estimated"):
+        return
+    parts = room.name.split(" / ")
+    if len(parts) != 2 or not room.polygon:
+        room.split = None
+        return
+    labels = (page.analysis or {}).get("labels", [])
+    found = []
+    for part in parts:
+        lb = next((lb for lb in labels if lb["name"] == part and lb.get("pos") and
+                   regions.point_in_polygon(tuple(lb["pos"]), room.polygon)), None)
+        if lb is None:
+            room.split = None
+            return
+        found.append(lb)
+    fins = [assign_room_tags(tags, lb["pos"], room.polygon, regions.point_in_polygon) for lb in found]
+    if not all(fins) or fins[0] == fins[1]:
+        room.split = None   # same finish throughout (or unknown): measure the whole footprint once
+        return
+    rules = merged_settings(page.drawing.project.settings)["rules"]
+    markers = [list(found[0]["pos"]), list(found[1]["pos"])]
+    line = shares.proposed_line(room.polygon, markers[0], markers[1])
+    try:
+        shares.split(room.polygon, line, markers)
+    except shares.SplitError:
+        room.split = None
+        return
+    room.split = {"line": line, "markers": markers, "estimated": True,
+                  "source": "estimate: straight cut halfway between the two room labels",
+                  "shares": [{"name": parts[i], "category": classify(parts[i], rules)[0], "finishes": fins[i]}
+                             for i in range(2)]}
 
 
 def fill_at(data_dir: Path, page: Page, x: float, y: float) -> regions.Region | None:

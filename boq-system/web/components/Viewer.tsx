@@ -328,6 +328,25 @@ export function Viewer(p: Props) {
                 </g>
               );
             })}
+            {roomShapes
+              .filter(({ r }) => r.split_line)
+              .map(({ r }) => {
+                const [a, b] = r.split_line as number[][];
+                const sel = r.id === p.selectedId;
+                return (
+                  <line
+                    key={`d-${r.id}`}
+                    className="pointer-events-none"
+                    x1={a[0]}
+                    y1={a[1]}
+                    x2={b[0]}
+                    y2={b[1]}
+                    stroke="#e8590c"
+                    strokeWidth={(sel ? 3.5 : 2) / s}
+                    strokeDasharray={r.split?.estimated ? `${8 / s} ${5 / s}` : undefined}
+                  />
+                );
+              })}
             {selected?.counter_runs?.map((run, i) => (
               <g key={`c-${i}`} className="pointer-events-none">
                 <line
