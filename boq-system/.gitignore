@@ -1,0 +1,12 @@
+api/data/
+__pycache__/
+*.pyc
+.pytest_cache/
+web/node_modules/
+web/.next/
+web/next-env.d.ts
+web/tsconfig.tsbuildinfo
+web/e2e/.data/
+web/test-results/
+web/playwright-report/
+web/.next-e2e/
