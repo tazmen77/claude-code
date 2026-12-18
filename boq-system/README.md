@@ -46,10 +46,16 @@ a local `next dev` is untouched) on port 3010, generate the sample plan with the
 test fixture, and cover counter measuring, the plan overlay, overrides and batch uploads. Needs Python with
 the API's requirements and a Chromium for Playwright 1.63 (`npx playwright install chromium` if missing).
 Room outlines are also measured on a walls-only mask and a mask without thin coloured strokes (dimension
-lines), each trusted only when it stays closed. Against the RC5 reference register for project 2709, 16 of
-46 rooms are within 2 % and 25 within 10 % (none were before); VF240044 is unchanged (22 of 24 outlined
-rooms within 2 % of their printed sizes). Bathrooms with dense fixtures and some open plans are still low:
-check them against printed dimensions.
+lines), each trusted only when it stays closed. Where a room's outline is cut short by dimension lines or
+leaks through an opening without a door leaf, its wall faces are found by casting rays from the label, and
+when the sheet prints figures matching both the width and the depth, the room is taken as that rectangle at
+the printed sizes (`app/dims.py`). The rectangle is used only if it is empty of walls, holds no other label and
+its sides run along walls. A traced outline is only shrunk to sides that are real walls, so glass screens and
+low partitions inside a bathroom don't split it. Against the RC5 reference register for project 2709, 25 of
+46 rooms are within 2 %, 29 within 5 % and 34 within 10 % (none were within 2 % originally); VF240044 is
+unchanged (22 of 24 outlined rooms within 2 % of their printed sizes). Open-plan spaces (kitchen, dining,
+living), L-shaped rooms and rooms with no printed size chain are still traced outlines: check them against
+the printed dimensions.
 
 CI runs both suites on pull requests that touch `boq-system/` (`.github/workflows/boq-tests.yml`).
 

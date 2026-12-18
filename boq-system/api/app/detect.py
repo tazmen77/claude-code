@@ -6,7 +6,7 @@ from pathlib import Path
 
 from sqlalchemy.orm import Session
 
-from . import counters, regions, shares, vision
+from . import counters, dims, regions, shares, vision
 from .db import Page, Room
 from .ingest import PT_TO_MM, SCALE_RE, parse_dims
 from .finishes import assign_room_tags
@@ -62,6 +62,50 @@ def _region(masks: tuple, lb: dict, exp: float | None, min_area: float | None, o
         if reg.area_units * 0.98 <= alt.area_units <= reg.area_units * 4:
             return alt
     return reg
+
+
+def _dims_rect(data_dir: Path, page: Page, lb: dict, reg: regions.Region | None, masks_for, others: list):
+    """A rectangle sized by the printed dimensions, used in place of the traced outline when that outline was
+    cut short (coloured dimension lines, fixtures) or leaked through an open doorway. Rooms with a size on
+    their label already have an authoritative size, so they are left alone."""
+    mm = page.mm_per_unit
+    pdf = page_pdf(page) if page.has_text else None
+    if lb.get("dims_mm") or not mm or pdf is None or not lb.get("pos"):
+        return None
+    ms = masks_for()
+    rays, walls = ms[1], ms[3]
+    if rays is None or walls is None:
+        return None
+    wm = walls.base.astype(bool)
+    rect = None
+    # rays run on the mask without coloured strokes: it keeps thin partitions the walls-only mask loses, and
+    # coloured dimension lines inside the room are gone; the walls-only mask then checks the room is empty
+    rm = rays.base.astype(bool)
+    for cand in dims.candidate_rects(rm, rays.ppu, mm, tuple(lb["pos"]), dims.numbers(pdf, page.index)):
+        if dims.free_fraction(wm, walls.ppu, cand) < 0.975 or dims.wall_cover(rm, rays.ppu, mm, cand) < 0.4:
+            continue
+        if any(regions.point_in_polygon(tuple(o), cand) for o in others):
+            continue
+        rect = cand
+        break
+    if rect is None:
+        return None
+    area = regions.polygon_area(rect)
+    if reg is None:
+        return rect
+    ratio = reg.area_units / area
+    if 0.92 <= ratio <= 1.05:
+        return None          # close enough that the outline's own shape (a notch, a duct) is more likely right
+    tol = 150 / mm
+    x0, y0, x1, y1 = rect[0][0] - tol, rect[0][1] - tol, rect[2][0] + tol, rect[2][1] + tol
+    if ratio < 0.92:                                  # cut short: the outline must lie inside the rectangle
+        return rect if all(x0 <= x <= x1 and y0 <= y <= y1 for x, y in reg.polygon) else None
+    # leaked: the rectangle must lie inside the outline and still hold most of it
+    if ratio > 2.0 or dims.wall_cover(wm, walls.ppu, mm, rect) < 0.4:
+        return None          # shrinking a traced outline needs real walls, not a glass screen or low partition
+    cx, cy = (rect[0][0] + rect[2][0]) / 2, (rect[0][1] + rect[2][1]) / 2
+    pts = [(cx + (x - cx) * 0.95, cy + (y - cy) * 0.95) for x, y in rect]
+    return rect if all(regions.point_in_polygon(p, reg.polygon) for p in pts) else None
 
 
 def _sibling_scale(page: Page) -> float | None:
@@ -292,11 +336,15 @@ def detect_rooms(db: Session, data_dir: Path, page: Page, settings: dict, vision
             continue
         if reg is not None and owner is not None:
             reg = None
+        rect = _dims_rect(data_dir, page, lb, reg, masks_for, others(lb)) if owner is None else None
         mismatch = False
         if reg is not None and lb.get("dims_mm") and mm:
             exp_u = lb["dims_mm"][0] * lb["dims_mm"][1] / (mm * mm)
             mismatch = abs(reg.area_units / exp_u - 1) > 0.10
-        if reg is not None and not mismatch:
+        if rect is not None:
+            poly = rect
+            area_u, per_u = regions.polygon_area(poly), regions.polygon_perimeter(poly)
+        elif reg is not None and not mismatch:
             poly, area_u, per_u = reg.polygon, reg.area_units, reg.perimeter_units
         elif lb.get("dims_mm") and mm:
             # the designer's size on the label is authoritative when the outline can't be confirmed
@@ -308,7 +356,8 @@ def detect_rooms(db: Session, data_dir: Path, page: Page, settings: dict, vision
         room = Room(page_id=page.id, name=lb["name"], category=cat, polygon=poly, label_pos=lb["pos"],
                     label_dims_mm=lb.get("dims_mm"), label_dir=lb.get("dir"), poly_area_units=area_u, poly_perimeter_units=per_u,
                     area_source=src, manual_area_m2=lb.get("area_m2") if (reg is None and not lb.get("dims_mm")) else None,
-                    source="vision" if info["vision"] else "auto", confidence=_confidence(lb, reg, mm))
+                    source="vision" if info["vision"] else "auto",
+                    confidence=0.9 if rect is not None else _confidence(lb, reg, mm))
         for k, v in carry.pop(lb["name"], {}).items():
             setattr(room, k, v)
         db.add(room)
