@@ -359,3 +359,39 @@ def point_in_polygon(pt: tuple[float, float], poly: list[list[float]]) -> bool:
 
 def rect_polygon(cx: float, cy: float, w: float, h: float) -> list[list[float]]:
     return [[cx - w / 2, cy - h / 2], [cx + w / 2, cy - h / 2], [cx + w / 2, cy + h / 2], [cx - w / 2, cy + h / 2]]
+
+
+def grow_to_walls(reg: Region, walls: np.ndarray, px_per_unit: float, reach_px: int) -> Region | None:
+    """Push an outline out over fixtures to the walls behind them (kitchen counters, bulkhead lines, built-in
+    units drawn along a wall). The outline grows only over floor free of walls on the walls-only mask, and only in
+    pieces closed off by walls within reach: a piece that runs on to
+    the reach limit is open ground (a doorway or window) and is dropped. None when nothing was added."""
+    H, W = walls.shape
+    s = px_per_unit
+    x0, y0, x1, y1 = (int(v * s) for v in reg.bbox_units)
+    pad = reach_px + 2
+    cx0, cy0, cx1, cy1 = max(x0 - pad, 0), max(y0 - pad, 0), min(x1 + pad + 1, W), min(y1 + pad + 1, H)
+    if cx1 - cx0 < 3 or cy1 - cy0 < 3:
+        return None
+    room = np.zeros((cy1 - cy0, cx1 - cx0), np.uint8)
+    pts = np.array([[(x * s - cx0, y * s - cy0) for x, y in reg.polygon]], np.int32)
+    cv2.fillPoly(room, pts, 1)
+    free = ~walls[cy0:cy1, cx0:cx1].astype(bool)
+    dist = cv2.distanceTransform((1 - room).astype(np.uint8), cv2.DIST_L2, 5)
+    cand = (dist > 0) & (dist <= reach_px) & free
+    n, lab = cv2.connectedComponents(cand.astype(np.uint8), connectivity=4)
+    if n <= 1:
+        return None
+    touch = cv2.dilate(room, np.ones((3, 3), np.uint8)).astype(bool)
+    add = np.zeros_like(cand)
+    for i in range(1, n):
+        piece = lab == i
+        if not (piece & touch).any():
+            continue                              # not attached to the room
+        if (dist[piece] > reach_px - 1.5).any():
+            continue                              # runs on past the reach: not closed off by a wall
+        add |= piece
+    if not add.any():
+        return None
+    out = _to_region((room.astype(bool) | add).astype(np.uint8), s, reg.dilation, offset=(cx0, cy0), shape=(H, W))
+    return out

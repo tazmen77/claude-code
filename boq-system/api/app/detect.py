@@ -1,6 +1,7 @@
 """Room detection pipeline for one page: labels -> regions -> scale inference -> Room rows."""
 from __future__ import annotations
 
+import re
 import statistics
 from pathlib import Path
 
@@ -18,6 +19,7 @@ def page_image(data_dir: Path, page: Page) -> Path:
 
 
 _MASKS: dict = {}
+OPEN_PLAN = re.compile(r"KITCHEN|DINING|LIVING|FAMILY|LOUNGE|SITTING|MAJLIS|RECEPTION|\bHALL\b|مطبخ|طعام|معيشة|مجلس", re.I)
 
 
 def get_mask(data_dir: Path, page: Page, drop_colour: bool = False, walls_only: bool = False,
@@ -106,6 +108,18 @@ def _dims_rect(data_dir: Path, page: Page, lb: dict, reg: regions.Region | None,
     cx, cy = (rect[0][0] + rect[2][0]) / 2, (rect[0][1] + rect[2][1]) / 2
     pts = [(cx + (x - cx) * 0.95, cy + (y - cy) * 0.95) for x, y in rect]
     return rect if all(regions.point_in_polygon(p, reg.polygon) for p in pts) else None
+
+
+def _grow(page: Page, reg: regions.Region, masks_for) -> regions.Region | None:
+    """Open-plan outlines stop at kitchen counters and bulkhead lines; push them to the walls behind (up to
+    700 mm), and keep the result only if it adds a modest margin, not a new room."""
+    walls = masks_for()[2]
+    if walls is None:
+        return None
+    grown = regions.grow_to_walls(reg, walls.base, walls.ppu, max(2, round(700 / page.mm_per_unit * walls.ppu)))
+    if grown is None or grown.area_units > reg.area_units * 1.25:
+        return None
+    return grown
 
 
 def _sibling_scale(page: Page) -> float | None:
@@ -226,7 +240,6 @@ def detect_rooms(db: Session, data_dir: Path, page: Page, settings: dict, vision
     masks = (mask, get_mask(data_dir, page, drop_colour=True) if page.has_text else None,
              get_mask(data_dir, page, walls_only=True) if page.mm_per_unit else None,
              get_mask(data_dir, page, walls_only=True, cavities=False) if page.mm_per_unit else None)
-    all_pos = [lb["pos"] for lb in labels if lb.get("pos")]
 
     def masks_for():
         # once the scale is known the walls-only mask can be built
@@ -236,7 +249,10 @@ def detect_rooms(db: Session, data_dir: Path, page: Page, settings: dict, vision
         return masks
 
     def others(lb):
-        return [p for p in all_pos if p is not lb.get("pos") and p != lb.get("pos")]
+        # labels of other rooms that must not fall inside this room's outline; open-plan rooms (kitchen,
+        # dining, living...) may share one undivided space with each other
+        return [o["pos"] for o in labels if o.get("pos") and o is not lb and o["pos"] != lb.get("pos")
+                and not (OPEN_PLAN.search(lb["name"]) and OPEN_PLAN.search(o["name"]))]
 
     # keep manual / reviewed rooms; replace previous automatic ones
     db.flush()
@@ -345,6 +361,8 @@ def detect_rooms(db: Session, data_dir: Path, page: Page, settings: dict, vision
             poly = rect
             area_u, per_u = regions.polygon_area(poly), regions.polygon_perimeter(poly)
         elif reg is not None and not mismatch:
+            if OPEN_PLAN.search(lb["name"]) and mm and not lb.get("dims_mm"):
+                reg = _grow(page, reg, masks_for) or reg
             poly, area_u, per_u = reg.polygon, reg.area_units, reg.perimeter_units
         elif lb.get("dims_mm") and mm:
             # the designer's size on the label is authoritative when the outline can't be confirmed

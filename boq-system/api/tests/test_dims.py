@@ -56,3 +56,22 @@ def test_open_side_has_low_wall_cover():
 def test_partition_inside_rect_lowers_free_fraction():
     r = [[100.0, 100.0], [300.0, 100.0], [300.0, 280.0], [100.0, 280.0]]
     assert dims.free_fraction(_room(inner_line=True), PPU, r) < 0.975
+
+
+def test_grow_to_walls_over_a_counter_but_not_through_a_door():
+    from app import regions
+    walls = np.zeros((400, 500), dtype=bool)
+    walls[90:100, 90:410] = True      # top wall
+    walls[300:310, 90:410] = True     # bottom wall
+    walls[90:310, 90:100] = True      # left wall
+    walls[90:310, 400:410] = True     # right wall
+    walls[150:240, 400:410] = False   # a 900 mm doorway in the right wall onto open ground
+    # traced outline stopped 50 px short of the top wall at a counter line, and at the right wall
+    reg = regions.Region([[100, 150], [400, 150], [400, 300], [100, 300]], 300 * 150, 900, (100, 150, 400, 300), 0, False)
+    g = regions.grow_to_walls(reg, walls, 1.0, 70)
+    assert g is not None
+    assert abs(g.area_units - 300 * 200) < 300 * 200 * 0.02          # pushed up to the top wall
+    assert max(x for x, _ in g.polygon) <= 401                          # not out through the doorway
+    # already at the walls: nothing to add
+    full = regions.Region([[100, 100], [400, 100], [400, 300], [100, 300]], 300 * 200, 1000, (100, 100, 400, 300), 0, False)
+    assert regions.grow_to_walls(full, walls, 1.0, 70) is None
